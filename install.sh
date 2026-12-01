@@ -4,7 +4,7 @@ set -eu
 
 [ "$(uname -m)" = arm64 ] || { echo "Imp needs Apple Silicon." >&2; exit 1; }
 
-url=${IMP_URL:-https://raw.githubusercontent.com/AnswerDotAI/imp/main/dist/Imp.app.zip}
+url=${IMP_URL:-https://github.com/AnswerDotAI/imp/releases/latest/download/Imp.app.zip}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -12,6 +12,7 @@ curl -fsSL "$url" -o "$tmp/Imp.app.zip"
 mkdir -p "$HOME/Applications"
 ditto -x -k "$tmp/Imp.app.zip" "$HOME/Applications"
 imp="$HOME/Applications/Imp.app/Contents/MacOS/Imp"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Imp.app"
 
 if [ -d "$HOME/.local/bin" ]; then
     ln -sf "$imp" "$HOME/.local/bin/Imp"

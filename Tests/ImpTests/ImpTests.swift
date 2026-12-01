@@ -1,5 +1,6 @@
 import Testing
 import CImp
+import ImpCore
 import Foundation
 
 @Test func arithmetic() {
@@ -39,4 +40,24 @@ func runImp(_ args: [String]) throws -> (Int32, String) {
     #expect(status == 64)
     #expect(out.contains("unknown permission: not-a-permission"))
     #expect(out.contains("unknown permission: also-not-a-permission"))
+}
+
+@Test func shebangParsing() {
+    #expect(parseShebang("#!/bin/bash\necho hi") == ["/bin/bash"])
+    #expect(parseShebang("#!/usr/bin/env python3\nprint(1)") == ["/usr/bin/env", "python3"])
+    #expect(parseShebang("#!  /bin/sh -e\r\necho hi") == ["/bin/sh", "-e"])
+    #expect(parseShebang("echo no shebang") == ["/bin/bash"])
+    #expect(parseShebang("#!\necho blank") == ["/bin/bash"])
+}
+
+@Test func versionAndReleaseTagParsing() {
+    #expect(isNewer("0.3.0", than: "0.2.1"))
+    #expect(isNewer("v0.10.0", than: "0.2.9"))
+    #expect(isNewer("1.0", than: "0.9.9"))
+    #expect(!isNewer("0.2.1", than: "0.2.1"))
+    #expect(!isNewer("0.2.0", than: "0.2.1"))
+    #expect(!isNewer("not-a-version", than: "0.2.1"))
+    #expect(parseReleaseTag(URL(string: "https://github.com/AnswerDotAI/imp/releases/tag/v0.3.0")!) == "0.3.0")
+    #expect(parseReleaseTag(URL(string: "https://github.com/AnswerDotAI/imp/releases/tag/0.3.1")!) == "0.3.1")
+    #expect(parseReleaseTag(URL(string: "https://github.com/AnswerDotAI/imp/releases")!) == nil)
 }

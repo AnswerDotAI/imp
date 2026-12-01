@@ -281,6 +281,8 @@ func usage(_ code: Int32 = usageExit) -> Never {
     JSON message events for webkit.messageHandlers.imp.postMessage(value). --web, --pick, and --show take
     --frame <spec>, where spec is tr|tl|br|bl (corner), 400x300 (size), or 400x300@tr (both).
            Imp --snap <path|->          capture a still from the default camera; '-' writes it to stdout
+           Imp --open <path...>         preview and run a script in a panel
+           Imp --update                 check GitHub Releases and update ~/Applications/Imp.app
 
     permissions: \(perms.map(\.name).joined(separator: ", ")), automation:<bundle-id>
     """)
@@ -296,10 +298,19 @@ if args.count > 1, args[1] == "--version" { print(impVersion); exit(0) }
 // PATH lookup of its own.
 if !amImp() { exit(wait(spawn([exePath(getpid())] + args.dropFirst(), disclaim: true))) }
 
+if (args.count == 1 || (args.count == 2 && args[1].hasPrefix("-psn_"))) && getppid() == 1 { exit(runFinderLaunch()) }
 if args.count < 2 { usage() }
+if !["--help", "-h", "--update", "--bg-update", "--open"].contains(args[1]) { spawnBgUpdateIfDue() }
 switch args[1] {
 case "--status": status(); exit(0)
 case "--help", "-h": usage(0)
+case "--update": exit(runUpdate())
+case "--bg-update": exit(runBgUpdate())
+case "--open":
+    if args.count < 3 { usage() }
+    var rc: Int32 = 0
+    for p in args.dropFirst(2) { rc = openScript(p) }
+    exit(rc)
 case "--reset":
     if args.count < 3 { usage() }
     exit(reset(args[2].split(separator: ",").map(String.init)))

@@ -7,7 +7,8 @@ let package = Package(
     targets: [
         // C, for the parts Swift cannot reach: undeclared libSystem symbols and the wait(2) macros
         .target(name: "CImp"),
-        .executableTarget(name: "Imp", dependencies: ["CImp"]),
-        .testTarget(name: "ImpTests", dependencies: ["CImp"]),
+        .target(name: "ImpCore"),
+        .executableTarget(name: "Imp", dependencies: ["CImp", "ImpCore"]),
+        .testTarget(name: "ImpTests", dependencies: ["CImp", "ImpCore"]),
     ]
 )

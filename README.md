@@ -12,9 +12,11 @@ The script now has whatever permissions Imp has. Nothing needed to be signed, bu
 
 ## Install
 
+Double-click `Install-Imp.pkg` from the latest GitHub Release, or run in Terminal:
+
     curl -fsSL https://raw.githubusercontent.com/AnswerDotAI/imp/main/install.sh | sh
 
-That puts `Imp.app` in `~/Applications` and links `Imp` into `~/.local/bin`. Apple Silicon only.
+Both download `Imp.app.zip` from the latest GitHub Release, install `Imp.app` in `~/Applications`, register `.impsh` scripts with LaunchServices, and link `Imp` into `~/.local/bin` when that directory exists. Apple Silicon only.
 
 Then grant it what you need, once:
 
@@ -22,7 +24,7 @@ Then grant it what you need, once:
 
 A permission applies only to processes started after you grant it, so restart whatever you are running once the grant is in place.
 
-Upgrading is the same command again, and every grant survives. To remove Imp, first run `Imp --reset all` to clear its Privacy & Security entries (the Notifications one is separate, and stays until reset in its own pane). Then delete `~/Applications/Imp.app` and the `~/.local/bin/Imp` link.
+To upgrade immediately, run `Imp --update` (or re-run the installer); every grant survives. To remove Imp, first run `Imp --reset all` to clear its Privacy & Security entries (the Notifications one is separate, and stays until reset in its own pane). Then delete `~/Applications/Imp.app` and the `~/.local/bin/Imp` link.
 
 ## Use
 
@@ -38,6 +40,8 @@ Upgrading is the same command again, and every grant survives. To remove Imp, fi
     Imp --pick <title> [--keys <chars>] <item...>  choose by key: one char per item in order, or digits when omitted
     Imp --show <title>                       show stdin in a scrollable monospaced panel
     Imp --snap <path|->                      capture a still from the default camera; '-' writes it to stdout
+    Imp --open <path...>                     preview and run a script in a panel
+    Imp --update                             check GitHub Releases and update ~/Applications/Imp.app
 
 Imp finds the command the way a shell does, so `Imp pytest` works as well as `Imp /path/to/pytest`, and an executable script with a shebang runs as `Imp ./watch_keys.py`. Whatever it runs keeps Imp's permissions, including anything that program starts in turn.
 
@@ -50,6 +54,10 @@ Permission names are `accessibility` (watching input, controlling other apps, se
 `--notify`, `--alert`, `--web`, `--pick`, and `--show` exist because macOS will not let an unbundled process speak to the user at all. Notification Center refuses a process with no bundle, and a window needs an application to own it. Since Imp is a bundled application, anything running under it can use these. The windowed ones are Imp's wisps: transient panels that appear, take an answer, and close. A notification takes about 20ms and needs the `notifications` permission. An alert blocks until its box is dismissed, and exits with the index of the button pressed. So `Imp --alert "Delete?" "" Delete Cancel` is a usable confirmation in a script. A pick prints the chosen index to `stdout` and exits 1 when dismissed, so `i=$(Imp --pick ...)` reads naturally in shell. Esc or the close button dismisses any wisp.
 
 Every wisp has three properties: content (what it renders), geometry, and an end-condition. Geometry is `--frame <spec>` on `--web`, `--pick`, and `--show`: `tr`/`tl`/`br`/`bl` pins the panel to that corner of the visible screen, `400x300` sets a size centered, and `400x300@tr` does both. The end-condition changes with `--live` on `--show` and `--web`. A live panel stays up while `stdin` stays open. Each `stdin` line is one update: `--show` replaces its text with the line, and `--web` evaluates the line as JavaScript in the loaded page, whose target defaults to `about:blank`. For a live panel, EOF exits 0 and the close button exits 2; malformed command lines instead exit 64, so wrappers cannot mistake them for dismissal. A live panel normally never takes key focus, so it cannot interrupt typing and Esc cannot reach it. `--web --live --key` instead takes the keyboard while leaving the previous application frontmost, for interactive pages. Its stdout is JSON lines: a `{"kind":"ready"}` event after the page has loaded, followed by `{"kind":"message","value":...}` for each value the page sends with `webkit.messageHandlers.imp.postMessage(value)`. `tail -f log | Imp --show ticker --live --frame br` is a corner ticker that never takes keyboard focus.
+
+`Imp.app` owns the `.impsh` extension as a plain-text document type. Double-clicking a `.impsh` file in Finder opens a preview panel showing the file path, the interpreter parsed from its `#!` line (defaulting to `/bin/bash`), and the full script text. Click `Run` to execute the interpreter with the script path as an argument and stream combined stdout and stderr into the panel, or `Cancel` to close without running. Running the interpreter directly avoids needing execute permissions or clearing macOS quarantine on downloaded scripts. `Imp --open <path...>` opens the same panel from the command line.
+
+When running from `~/Applications/Imp.app`, `Imp` checks GitHub Releases at most once every 24 hours, caching the timestamp at `~/Library/Caches/com.answerdotai.imp/last-update-check`. On Finder `.impsh` launches, a due check runs synchronously with a 2-second timeout and re-executes the updated binary with `--open` if a newer release installs. On CLI launches, a due check runs in a detached background process and posts a notification when an update installs so long-running processes can restart. Before replacing `~/Applications/Imp.app`, `Imp` verifies the downloaded bundle with `codesign --verify --strict --deep` and checks that its designated requirement matches `com.answerdotai.imp` and team `9T4M7L8547`. Auto-update is skipped when `~/Applications/Imp.app` is a symlink or `IMP_NO_UPDATE=1` is set.
 
 `--status` reports the state of every permission, and which program macOS thinks it is talking to:
 
@@ -90,8 +98,8 @@ Needs Xcode and, for signing, a Developer ID certificate.
     swift build -c release
     swift test
 
-The helpers in `fastcocoa.swifttool` build the package, assemble and sign the bundle, and produce the `ditto` archive in `dist/`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
+The helpers in `fastcocoa.swifttool` and `devtool.py` build the package, assemble and sign `Imp.app`, produce `dist/Imp.app.zip` with `ditto`, build and notarize `dist/Install-Imp.pkg`, and publish GitHub Releases (then bump `impVersion`) with `release_imp()`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
 
-The `Imp` target is Swift. Alongside it, `CImp` is a small C target for the declarations Swift cannot see: two `libSystem` functions Apple exports without declaring in any header, and the `wait(2)` status macros. `Sources/CImp/include/CImp.apinotes` then annotates that header so Swift imports it with the correct optional types and readable names, which is worth reading before adding anything to the shim.
+The `Imp` target is Swift, with pure parsing helpers in `ImpCore`. Alongside it, `CImp` is a small C target for the declarations Swift cannot see: two `libSystem` functions Apple exports without declaring in any header, and the `wait(2)` status macros. `Sources/CImp/include/CImp.apinotes` then annotates that header so Swift imports it with the correct optional types and readable names, which is worth reading before adding anything to the shim.
 
 The version is `impVersion` in `Sources/Imp/main.swift`, and the build writes it into the bundle's `Info.plist`.

@@ -5,7 +5,7 @@ import re
 from fastcore.utils import *
 from fastcocoa.swifttool import build_app, mk_pkg, notarize
 
-__all__ = ['imp_dir', 'imp_plist', 'imp_version', 'bump_imp', 'build_imp_ui', 'build_imp', 'build_imp_pkg', 'release_imp']
+__all__ = ['imp_dir', 'imp_plist', 'imp_version', 'bump_imp', 'build_imp', 'build_imp_pkg', 'release_imp']
 
 imp_dir = Path(__file__).parent  # the recipe lives in the repo it builds
 
@@ -38,21 +38,13 @@ def bump_imp(
     return ver
 
 
-def build_imp_ui()->Path: # Built UI directory (`build/ui`)
-    "Build the Svelte settings UI into `build/ui` via `vp build`"
-    with working_directory(imp_dir): run('vp', 'build', '--logLevel', 'warn')
-    return imp_dir/'build/ui'
-
-
 def build_imp(
     hardened:bool=False # Hardened runtime blocks TCC prompts without a per-resource entitlement (see Imp's DEV.md)
 ):
     "Build, sign, and zip Imp, so its bundle id, version, usage strings, and signing flags live in one place"
     ver,icon = imp_version(),imp_dir/'art/icon/AppIcon.icon'
-    ui = build_imp_ui() if (imp_dir/'node_modules').exists() else imp_dir/'build/ui'
-    res = {'ui': ui} if (ui/'index.html').exists() else None
     return build_app(imp_dir, 'com.answerdotai.imp', hardened=hardened, app_icon=icon, deployment_target='14.0',
-        resources=res, CFBundleShortVersionString=ver, CFBundleVersion=ver, **imp_plist)
+        CFBundleShortVersionString=ver, CFBundleVersion=ver, **imp_plist)
 
 
 def build_imp_pkg(

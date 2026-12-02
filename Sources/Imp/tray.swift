@@ -1,3 +1,4 @@
+import AnswerUI
 import AppKit
 import Darwin
 import Foundation
@@ -160,15 +161,10 @@ private func acquireTrayLock() -> Int32? {
         }
     }
 
-    private func findUIIndex() -> URL? {
-        let fm = FileManager.default
-        if let u = Bundle.main.resourceURL?.appendingPathComponent("ui/index.html"), fm.fileExists(atPath: u.path) { return u }
-        var d = URL(fileURLWithPath: exePath(getpid())).deletingLastPathComponent()
-        for _ in 0..<5 {
-            let u = d.appendingPathComponent("build/ui/index.html"); if fm.fileExists(atPath: u.path) { return u }
-            d.deleteLastPathComponent()
-        }
-        return nil
+    private func managerState() -> ManagerState {
+        ManagerState(version: impVersion, status: statusMsg, statusErr: statusErr, loginItem: SMAppService.mainApp.status == .enabled,
+            busyRepo: busyRepo, login: loadGitHubTokens()?.login, pendingUpdate: pendingImpUpdate, deviceFlow: deviceFlow,
+            catalogs: config.catalogs, installed: config.installed, items: catalogItems, states: pluginStates())
     }
 
     func openManager() {
@@ -176,8 +172,7 @@ private func acquireTrayLock() -> Int32? {
         let cfg = WKWebViewConfiguration(); cfg.userContentController.add(self, name: "imp")
         let wv = WKWebView(frame: .zero, configuration: cfg), p = makePanel("Imp", wv, w: 500, h: 480, frame: nil)
         p.level = .normal; p.styleMask.insert(.resizable); p.delegate = self; managerPanel = p; managerWeb = wv
-        if let idx = findUIIndex() { wv.loadFileURL(idx, allowingReadAccessTo: idx.deletingLastPathComponent()) }
-        else { wv.loadHTMLString("<body style='font:13px -apple-system,sans-serif;padding:24px'>Imp UI not built yet. Run <code>vp build</code> in <code>imp/</code> and rebuild Imp.app.</body>", baseURL: nil) }
+        wv.loadHTMLString(renderManagerPage(managerState()), baseURL: nil)
         NSApplication.shared.activate(ignoringOtherApps: true); p.makeKeyAndOrderFront(nil); refreshCatalog()
     }
     func windowWillClose(_ n: Notification) { deviceHandle?.cancel(); deviceHandle = nil; deviceFlow = nil; managerPanel = nil; managerWeb = nil }
@@ -200,15 +195,7 @@ private func acquireTrayLock() -> Int32? {
 
     func pushManagerState() {
         guard let wv = managerWeb else { return }
-        struct Payload: Encodable {
-            let version, status: String; let statusErr, loginItem: Bool
-            let busy, login, pendingUpdate: String?; let deviceFlow: DeviceFlowInfo?
-            let catalogs: [String]; let installed: [String: InstalledPlugin]; let items: [CatalogItem]; let states: [String: String]
-        }
-        let p = Payload(version: impVersion, status: statusMsg, statusErr: statusErr, loginItem: SMAppService.mainApp.status == .enabled,
-            busy: busyRepo, login: loadGitHubTokens()?.login, pendingUpdate: pendingImpUpdate, deviceFlow: deviceFlow,
-            catalogs: config.catalogs, installed: config.installed, items: catalogItems, states: pluginStates())
-        if let data = try? JSONEncoder().encode(p), let js = String(data: data, encoding: .utf8) { wv.evaluateJavaScript("window.render&&window.render(\(js))", completionHandler: nil) }
+        wv.evaluateJavaScript(morphCall(renderManagerBody(managerState())), completionHandler: nil)
     }
 
     func userContentController(_ ucc: WKUserContentController, didReceive m: WKScriptMessage) {

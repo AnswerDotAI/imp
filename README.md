@@ -42,6 +42,9 @@ To upgrade immediately, run `Imp --update` (or re-run the installer); every gran
     Imp --snap <path|->                      capture a still from the default camera; '-' writes it to stdout
     Imp --open <path...>                     preview and run a script in a panel
     Imp --update                             check GitHub Releases and update ~/Applications/Imp.app
+    Imp --tray                               run the Imp menu bar plugin host
+    Imp --add-catalog <owner/repo>           subscribe to a GitHub catalog repo
+    Imp --remove-catalog <owner/repo>        remove a subscribed catalog repo
 
 Imp finds the command the way a shell does, so `Imp pytest` works as well as `Imp /path/to/pytest`, and an executable script with a shebang runs as `Imp ./watch_keys.py`. Whatever it runs keeps Imp's permissions, including anything that program starts in turn.
 
@@ -58,6 +61,16 @@ Every wisp has three properties: content (what it renders), geometry, and an end
 `Imp.app` owns the `.impsh` extension as a plain-text document type. Double-clicking a `.impsh` file in Finder opens a preview panel showing the file path, the interpreter parsed from its `#!` line (defaulting to `/bin/bash`), and the full script text. Click `Run` to execute the interpreter with the script path as an argument and stream combined stdout and stderr into the panel, or `Cancel` to close without running. Running the interpreter directly avoids needing execute permissions or clearing macOS quarantine on downloaded scripts. `Imp --open <path...>` opens the same panel from the command line.
 
 When running from `~/Applications/Imp.app`, `Imp` checks GitHub Releases at most once every 24 hours, caching the timestamp at `~/Library/Caches/com.answerdotai.imp/last-update-check`. On Finder `.impsh` launches, a due check runs synchronously with a 2-second timeout and re-executes the updated binary with `--open` if a newer release installs. On CLI launches, a due check runs in a detached background process and posts a notification when an update installs so long-running processes can restart. Before replacing `~/Applications/Imp.app`, `Imp` verifies the downloaded bundle with `codesign --verify --strict --deep` and checks that its designated requirement matches `com.answerdotai.imp` and team `9T4M7L8547`. Auto-update is skipped when `~/Applications/Imp.app` is a symlink or `IMP_NO_UPDATE=1` is set.
+
+## Menu bar and plugins
+
+Launching `Imp.app` from Spotlight or `~/Applications` (or running `Imp --tray`) starts `Imp` in the menu bar. Open `Manage Plugins...` to add catalog repositories, sign in to GitHub for private repositories, toggle `Launch at Login`, and install, enable, disable, update, or uninstall tools. `Imp --add-catalog <owner/repo>` and `Imp --remove-catalog <owner/repo>` edit the subscribed catalog list in `~/.config/imp/config.json` and refresh a running tray host immediately.
+
+Clicking `Sign in to GitHub...` runs GitHub App Device Flow (`Answer.AI Imp`, Contents read-only; override the client ID with `IMP_GITHUB_CLIENT_ID`), copies the one-time code to the clipboard, opens `https://github.com/login/device`, stores the access and refresh tokens in macOS Keychain, and rotates single-use refresh tokens automatically.
+
+A catalog repository provides `catalog.json` (`{"name": "...", "repos": ["owner/repo", ...]}`), and each listed repository provides `imp.json` (`id`, `name`, `description`, `kind`: `"plugin"` or `"installer"`, `asset` template with `{tag}`/`{version}`, optional `sha256` asset name, `bin` and `args` or `install`/`uninstall` script paths, and optional `permissions`). `Imp` verifies SHA-256 checksums, prompts for missing TCC permissions via `--grant`, runs enabled plugins as child processes with `IMP_BIN`, `IMP_PLUGIN_ID`, and `IMP_PLUGIN_VERSION` set, logs stderr to `~/Library/Logs/Imp/<id>.log`, and checks GitHub Releases every 24 hours to restart updated plugins and notify when `Imp` itself is ready to restart.
+
+Plugins drive their submenu over JSON lines on stdio: write `{"title": "...", "items": [{"title", "id", "enabled", "checked", "sep", "items": [...]}]}` to stdout, read `{"click": "<id>"}` from stdin, and invoke `$IMP_BIN --web`, `--alert`, or `--notify` for popups and notifications.
 
 `--status` reports the state of every permission, and which program macOS thinks it is talking to:
 

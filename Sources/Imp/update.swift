@@ -14,9 +14,9 @@ private func canAutoUpdate() -> Bool { ProcessInfo.processInfo.environment["IMP_
 private func isCheckDue() -> Bool { ((try? FileManager.default.attributesOfItem(atPath: updateCacheURL.path)[.modificationDate]) as? Date).map { Date().timeIntervalSince($0) >= updateInterval } ?? true }
 private func touchCheckCache() { try? FileManager.default.createDirectory(at: updateCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true); try? Data().write(to: updateCacheURL) }
 
-private func runCmd(_ exe: String, _ args: [String]) -> (Int32, String) {
+func runCmd(_ exe: String, _ args: [String], env: [String: String]? = nil) -> (Int32, String) {
     let p = Process(), pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: exe); p.arguments = args; p.standardOutput = pipe; p.standardError = pipe
+    p.executableURL = URL(fileURLWithPath: exe); p.arguments = args; if let env { p.environment = env }; p.standardOutput = pipe; p.standardError = pipe
     do { try p.run() } catch { return (127, error.localizedDescription) }
     pipe.fileHandleForWriting.closeFile()
     let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -71,9 +71,13 @@ func spawnBgUpdateIfDue() {
     try? p.run()
 }
 
+func checkAndInstallImpUpdate() -> String? {
+    guard canAutoUpdate(), let latest = latestReleaseVersion(timeout: 5), isNewer(latest, than: impVersion), installRelease() == nil else { return nil }
+    return latest
+}
+
 func runBgUpdate() -> Int32 {
-    guard canAutoUpdate(), let latest = latestReleaseVersion(timeout: 5), isNewer(latest, than: impVersion) else { return 0 }
-    if installRelease() == nil && notifyAuthorized() { _ = notify("Imp updated to \(latest)", "Restart any long-running Imp processes to use the new version.") }
+    if let latest = checkAndInstallImpUpdate(), notifyAuthorized() { _ = notify("Imp updated to \(latest)", "Restart any long-running Imp processes to use the new version.") }
     return 0
 }
 

@@ -283,6 +283,9 @@ func usage(_ code: Int32 = usageExit) -> Never {
            Imp --snap <path|->          capture a still from the default camera; '-' writes it to stdout
            Imp --open <path...>         preview and run a script in a panel
            Imp --update                 check GitHub Releases and update ~/Applications/Imp.app
+           Imp --tray                   run the Imp menu bar plugin host
+           Imp --add-catalog <repo>     subscribe to a GitHub catalog repo (owner/repo)
+           Imp --remove-catalog <repo>  remove a subscribed catalog repo
 
     permissions: \(perms.map(\.name).joined(separator: ", ")), automation:<bundle-id>
     """)
@@ -300,12 +303,19 @@ if !amImp() { exit(wait(spawn([exePath(getpid())] + args.dropFirst(), disclaim: 
 
 if (args.count == 1 || (args.count == 2 && args[1].hasPrefix("-psn_"))) && getppid() == 1 { exit(runFinderLaunch()) }
 if args.count < 2 { usage() }
-if !["--help", "-h", "--update", "--bg-update", "--open"].contains(args[1]) { spawnBgUpdateIfDue() }
+if !["--help", "-h", "--update", "--bg-update", "--open", "--tray", "--add-catalog", "--remove-catalog"].contains(args[1]) { spawnBgUpdateIfDue() }
 switch args[1] {
 case "--status": status(); exit(0)
 case "--help", "-h": usage(0)
 case "--update": exit(runUpdate())
 case "--bg-update": exit(runBgUpdate())
+case "--tray": exit(runTray())
+case "--add-catalog":
+    if args.count < 3 { usage() }
+    exit(addCatalog(args[2]))
+case "--remove-catalog":
+    if args.count < 3 { usage() }
+    exit(removeCatalog(args[2]))
 case "--open":
     if args.count < 3 { usage() }
     var rc: Int32 = 0

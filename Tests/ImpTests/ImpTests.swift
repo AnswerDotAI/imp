@@ -61,3 +61,35 @@ func runImp(_ args: [String]) throws -> (Int32, String) {
     #expect(parseReleaseTag(URL(string: "https://github.com/AnswerDotAI/imp/releases/tag/0.3.1")!) == "0.3.1")
     #expect(parseReleaseTag(URL(string: "https://github.com/AnswerDotAI/imp/releases")!) == nil)
 }
+
+@Test func catalogAndMenuDecoding() throws {
+    let catJSON = #"{"name":"Team","repos":["AnswerDotAI/solvebridge",{"repo":"AnswerDotAI/wordy","name":"Wordy","description":"Add-in"}]}"#
+    let cat = try JSONDecoder().decode(CatalogSpec.self, from: Data(catJSON.utf8))
+    #expect(cat.name == "Team")
+    #expect(cat.repos.count == 2)
+    #expect(cat.repos[0].repo == "AnswerDotAI/solvebridge" && cat.repos[0].name == nil)
+    #expect(cat.repos[1].repo == "AnswerDotAI/wordy" && cat.repos[1].name == "Wordy")
+
+    let menuJSON = #"{"title":"Solvebridge (1)","items":[{"title":"Status","enabled":false},{"sep":true},{"title":"inst","items":[{"id":"enable:1","title":"Enabled","checked":true}]}]}"#
+    let menu = try JSONDecoder().decode(MenuSpec.self, from: Data(menuJSON.utf8))
+    #expect(menu.title == "Solvebridge (1)")
+    #expect(menu.items.count == 3)
+    #expect(menu.items[1].sep == true)
+    #expect(menu.items[2].items?.first == MenuItemSpec(id: "enable:1", title: "Enabled", checked: true))
+}
+
+@Test func assetAndSha256Helpers() {
+    #expect(expandAsset("solvebridge-{tag}-macos-arm64.tar.gz", tag: "v0.2.0") == "solvebridge-v0.2.0-macos-arm64.tar.gz")
+    #expect(expandAsset("app-{version}.zip", tag: "v1.2.3") == "app-1.2.3.zip")
+
+    let h = String(repeating: "a", count: 64)
+    let sums = "\(h)  solvebridge-v0.2.0-macos-arm64.tar.gz\n\(String(repeating: "B", count: 64)) *./other.tgz\n"
+    #expect(parseSha256Sums(sums, asset: "solvebridge-v0.2.0-macos-arm64.tar.gz") == h)
+    #expect(parseSha256Sums(sums, asset: "other.tgz") == String(repeating: "b", count: 64))
+    #expect(parseSha256Sums(sums, asset: "missing.tgz") == nil)
+
+    #expect(normalizeRepo("AnswerDotAI/solvebridge") == "AnswerDotAI/solvebridge")
+    #expect(normalizeRepo("https://github.com/AnswerDotAI/solvebridge.git/") == "AnswerDotAI/solvebridge")
+    #expect(normalizeRepo("not-a-repo") == nil)
+    #expect(normalizeRepo("../bad/repo") == nil)
+}

@@ -4,7 +4,7 @@ import ImpCore
 
 @MainActor private let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
-private func scriptEnv() -> [String: String] {
+func scriptEnv() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let cur = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
@@ -110,7 +110,14 @@ private func scriptEnv() -> [String: String] {
         var rc: Int32 = 0; for p in paths { rc = openScript(p) }
         exit(rc)
     }
-    func applicationDidFinishLaunching(_ n: Notification) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !self.handled { exit(0) } } }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard !self.handled else { return }
+            let exe = exePath(getpid())
+            execve(exe, [exe, "--tray"].map { strdup($0) } + [nil], ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil])
+            _exit(127)
+        }
+    }
 }
 
 @MainActor func runFinderLaunch() -> Int32 {

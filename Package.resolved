@@ -1,0 +1,15 @@
+{
+  "originHash" : "99081f79a33e912c41c31ac3ccfa0df627064fbbf2884a1009071d65da839da3",
+  "pins" : [
+    {
+      "identity" : "answerui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/AnswerDotAI/answerui",
+      "state" : {
+        "revision" : "6daed16849f00415955c2b5b386e4c0e27bb1767",
+        "version" : "0.0.12"
+      }
+    }
+  ],
+  "version" : 3
+}

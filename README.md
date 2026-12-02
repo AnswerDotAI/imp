@@ -109,11 +109,10 @@ Anything you run through Imp has every permission Imp has been granted. That is 
 
 Needs Xcode and, for signing, a Developer ID certificate.
 
-    vp build --logLevel warn
     swift build -c release
     swift test
 
-The helpers in `fastcocoa.swifttool` and `devtool.py` build the Svelte settings UI (`build_imp_ui()` into `build/ui/`, bundled at `Contents/Resources/ui/`), compile and sign `Imp.app`, produce `dist/Imp.app.zip` with `ditto`, build and notarize `dist/Install-Imp.pkg`, and publish GitHub Releases (then bump `impVersion`) with `release_imp()`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
+The helpers in `fastcocoa.swifttool` and `devtool.py` compile and sign `Imp.app` (with `mk_app()` automatically copying SwiftPM's `AnswerUI_AnswerUI.bundle` resource bundle into `Contents/Resources/`), produce `dist/Imp.app.zip` with `ditto`, build and notarize `dist/Install-Imp.pkg`, and publish GitHub Releases (then bump `impVersion`) with `release_imp()`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
 
 The `Imp` target is Swift, with pure parsing helpers in `ImpCore`. Alongside it, `CImp` is a small C target for the declarations Swift cannot see: two `libSystem` functions Apple exports without declaring in any header, and the `wait(2)` status macros. `Sources/CImp/include/CImp.apinotes` then annotates that header so Swift imports it with the correct optional types and readable names, which is worth reading before adding anything to the shim.
 

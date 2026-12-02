@@ -100,29 +100,3 @@ func scriptEnv() -> [String: String] {
     do { let r = ScriptRunner(path: path, text: try String(contentsOfFile: path, encoding: .utf8)); return withExtendedLifetime(r) { r.run() } }
     catch { _ = alert("Cannot open script", "\(path)\n\n\(error.localizedDescription)", buttons: ["OK"]); return 1 }
 }
-
-@MainActor final class FinderDelegate: NSObject, NSApplicationDelegate {
-    var handled = false
-    func application(_ app: NSApplication, open urls: [URL]) {
-        handled = true
-        let paths = urls.map(\.path)
-        if !paths.isEmpty { maybeUpdateAndReopen(paths) }
-        var rc: Int32 = 0; for p in paths { rc = openScript(p) }
-        exit(rc)
-    }
-    func applicationDidFinishLaunching(_ n: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            guard !self.handled else { return }
-            let exe = exePath(getpid())
-            execve(exe, [exe, "--tray"].map { strdup($0) } + [nil], ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil])
-            _exit(127)
-        }
-    }
-}
-
-@MainActor func runFinderLaunch() -> Int32 {
-    let app = NSApplication.shared; app.setActivationPolicy(.accessory)
-    let del = FinderDelegate(); app.delegate = del
-    withExtendedLifetime(del) { app.run() }
-    return 0
-}

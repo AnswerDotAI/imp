@@ -18,16 +18,27 @@ private func acquireTrayLock() -> Int32? {
 }
 
 @MainActor final class TrayHost: NSObject, NSApplicationDelegate, NSMenuDelegate, WKScriptMessageHandler, NSWindowDelegate {
-    var statusItem: NSStatusItem!, config = loadConfig(), procs = [String: PluginProc](), menus = [String: MenuSpec]()
-    var pendingImpUpdate: String?, catalogItems = [CatalogItem](), statusMsg = "", lockFD: Int32 = -1
-    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false
+    var statusItem: NSStatusItem?, config = loadConfig(), procs = [String: PluginProc](), menus = [String: MenuSpec]()
+    var pendingImpUpdate: String?, catalogItems = [CatalogItem](), statusMsg = "", statusErr = false, busyRepo: String?, lockFD: Int32 = -1; var deviceFlow: DeviceFlowInfo?, deviceHandle: DeviceFlowHandle?
+    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false, finderLaunch = false, trayStarted = false, handledScript = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        installEditMenu()
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let img = NSImage(systemSymbolName: "bolt.shield.fill", accessibilityDescription: "Imp") { img.isTemplate = true; statusItem.button?.image = img }
-        else { statusItem.button?.title = "Imp" }
-        let m = NSMenu(); m.delegate = self; statusItem.menu = m
+        if !finderLaunch { setupTray(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, !self.handledScript else { return }
+            guard let fd = acquireTrayLock() else { exit(0) }
+            self.lockFD = fd; self.setupTray()
+        }
+    }
+
+    func setupTray() {
+        trayStarted = true; installEditMenu()
+        let si = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        si.isVisible = true
+        if let img = NSImage(systemSymbolName: "bolt.shield.fill", accessibilityDescription: "Imp") { img.isTemplate = true; si.button?.image = img }
+        else { si.button?.title = "Imp" }
+        si.button?.toolTip = "Imp"
+        let m = NSMenu(); m.delegate = self; si.menu = m; statusItem = si
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: configChangedNotif, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.config = loadConfig(); self?.reconcileProcs(); self?.refreshCatalog() } }
         dnc.addObserver(forName: openManagerNotif, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.openManager() } }
@@ -39,9 +50,14 @@ private func acquireTrayLock() -> Int32? {
 
     func application(_ app: NSApplication, open urls: [URL]) {
         let paths = urls.map(\.path); guard !paths.isEmpty else { return }
+        if !trayStarted {
+            handledScript = true; maybeUpdateAndReopen(paths)
+            var rc: Int32 = 0; for p in paths { rc = openScript(p) }
+            exit(rc)
+        }
         let p = Process(); p.executableURL = URL(fileURLWithPath: exePath(getpid())); p.arguments = ["--open"] + paths; try? p.run()
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { openManager(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if trayStarted { openManager() }; return true }
     func applicationWillTerminate(_ n: Notification) { for pr in procs.values { pr.stop() }; procs.removeAll(); if lockFD >= 0 { close(lockFD) } }
 
     func reconcileProcs() {
@@ -49,7 +65,7 @@ private func acquireTrayLock() -> Int32? {
         for (id, pr) in procs where !wanted.contains(id) { pr.stop(); procs.removeValue(forKey: id); menus.removeValue(forKey: id) }
         for id in wanted where procs[id] == nil {
             guard let inst = config.installed[id] else { continue }
-            let pr = PluginProc(inst) { [weak self] pid, spec in self?.menus[pid] = spec }; procs[id] = pr; pr.start()
+            let pr = PluginProc(inst) { [weak self] pid, spec in self?.menus[pid] = spec; self?.pushManagerState() }; procs[id] = pr; pr.start()
         }
     }
 
@@ -97,20 +113,27 @@ private func acquireTrayLock() -> Int32? {
 
     func toggleLoginItem() {
         do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
-        catch { _ = alert("Launch at Login", error.localizedDescription, buttons: ["OK"]) }
+        catch { statusMsg = "Launch at Login: \(error.localizedDescription)"; statusErr = true }
+        pushManagerState()
     }
 
     func signInGitHub() {
-        startGitHubDeviceFlow { [weak self] err in
-            self?.statusMsg = err ?? "Signed in to GitHub."; if err == nil { self?.refreshCatalog() }; self?.pushManagerState()
-        }
+        deviceHandle?.cancel(); openManager()
+        statusMsg = "Requesting GitHub sign-in code..."; statusErr = false; pushManagerState()
+        deviceHandle = startGitHubDeviceFlow(
+            onCode: { [weak self] info in self?.deviceFlow = info; self?.statusMsg = ""; self?.pushManagerState() },
+            onDone: { [weak self] err in
+                self?.deviceHandle = nil; self?.deviceFlow = nil
+                self?.statusErr = err != nil; self?.statusMsg = err ?? "Signed in to GitHub."
+                if err == nil { self?.refreshCatalog() }; self?.pushManagerState()
+            })
     }
 
     func restartIntoNewImp() {
         for pr in procs.values { pr.stop() }; procs.removeAll(); if lockFD >= 0 { close(lockFD); lockFD = -1 }
-        let exe = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Imp.app/Contents/MacOS/Imp").path
-        var env = ProcessInfo.processInfo.environment; env["IMP_NO_UPDATE"] = "1"
-        execve(exe, [exe, "--tray"].map { strdup($0) } + [nil], env.map { strdup("\($0.key)=\($0.value)") } + [nil]); _exit(127)
+        let app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Imp.app").path
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-n", "-a", app, "--args", "--tray"]; try? p.run()
+        NSApplication.shared.terminate(nil)
     }
 
     func checkUpdates(manual: Bool) {
@@ -137,24 +160,54 @@ private func acquireTrayLock() -> Int32? {
         }
     }
 
+    private func findUIIndex() -> URL? {
+        let fm = FileManager.default
+        if let u = Bundle.main.resourceURL?.appendingPathComponent("ui/index.html"), fm.fileExists(atPath: u.path) { return u }
+        var d = URL(fileURLWithPath: exePath(getpid())).deletingLastPathComponent()
+        for _ in 0..<5 {
+            let u = d.appendingPathComponent("build/ui/index.html"); if fm.fileExists(atPath: u.path) { return u }
+            d.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     func openManager() {
         if let p = managerPanel { NSApplication.shared.activate(ignoringOtherApps: true); p.makeKeyAndOrderFront(nil); refreshCatalog(); return }
         let cfg = WKWebViewConfiguration(); cfg.userContentController.add(self, name: "imp")
-        let wv = WKWebView(frame: .zero, configuration: cfg), p = makePanel("Imp — Manage Plugins", wv, w: 620, h: 480, frame: nil)
-        p.styleMask.insert(.resizable); p.delegate = self; managerPanel = p; managerWeb = wv
-        wv.loadHTMLString(managerHTML, baseURL: nil); NSApplication.shared.activate(ignoringOtherApps: true); p.makeKeyAndOrderFront(nil); refreshCatalog()
+        let wv = WKWebView(frame: .zero, configuration: cfg), p = makePanel("Imp", wv, w: 500, h: 480, frame: nil)
+        p.level = .normal; p.styleMask.insert(.resizable); p.delegate = self; managerPanel = p; managerWeb = wv
+        if let idx = findUIIndex() { wv.loadFileURL(idx, allowingReadAccessTo: idx.deletingLastPathComponent()) }
+        else { wv.loadHTMLString("<body style='font:13px -apple-system,sans-serif;padding:24px'>Imp UI not built yet. Run <code>vp build</code> in <code>imp/</code> and rebuild Imp.app.</body>", baseURL: nil) }
+        NSApplication.shared.activate(ignoringOtherApps: true); p.makeKeyAndOrderFront(nil); refreshCatalog()
     }
-    func windowWillClose(_ n: Notification) { managerPanel = nil; managerWeb = nil }
+    func windowWillClose(_ n: Notification) { deviceHandle?.cancel(); deviceHandle = nil; deviceFlow = nil; managerPanel = nil; managerWeb = nil }
 
     func refreshCatalog() {
         let cfg = config
         DispatchQueue.global().async { [weak self] in let items = fetchCatalogItems(cfg); DispatchQueue.main.async { self?.catalogItems = items; self?.pushManagerState() } }
     }
 
+    private func pluginStates() -> [String: String] {
+        var out = [String: String]()
+        for (id, inst) in config.installed where inst.manifest.kind == "plugin" {
+            if !inst.enabled { out[id] = "paused" }
+            else if menus[id]?.items.first?.title == "Restarting..." { out[id] = "restarting" }
+            else if procs[id] != nil { out[id] = "running" }
+            else { out[id] = "stopped" }
+        }
+        return out
+    }
+
     func pushManagerState() {
         guard let wv = managerWeb else { return }
-        struct Payload: Encodable { let version, status: String; let login: String?; let catalogs: [String]; let installed: [String: InstalledPlugin]; let items: [CatalogItem] }
-        let p = Payload(version: impVersion, status: statusMsg, login: loadGitHubTokens()?.login, catalogs: config.catalogs, installed: config.installed, items: catalogItems)
+        struct Payload: Encodable {
+            let version, status: String; let statusErr, loginItem: Bool
+            let busy, login, pendingUpdate: String?; let deviceFlow: DeviceFlowInfo?
+            let catalogs: [String]; let installed: [String: InstalledPlugin]; let items: [CatalogItem]; let states: [String: String]
+        }
+        let p = Payload(version: impVersion, status: statusMsg, statusErr: statusErr, loginItem: SMAppService.mainApp.status == .enabled,
+            busy: busyRepo, login: loadGitHubTokens()?.login, pendingUpdate: pendingImpUpdate, deviceFlow: deviceFlow,
+            catalogs: config.catalogs, installed: config.installed, items: catalogItems, states: pluginStates())
         if let data = try? JSONEncoder().encode(p), let js = String(data: data, encoding: .utf8) { wv.evaluateJavaScript("window.render&&window.render(\(js))", completionHandler: nil) }
     }
 
@@ -162,68 +215,53 @@ private func acquireTrayLock() -> Int32? {
         guard let d = m.body as? [String: Any], let cmd = d["cmd"] as? String else { return }
         switch cmd {
         case "ready": pushManagerState()
-        case "refresh": statusMsg = "Refreshing..."; pushManagerState(); refreshCatalog()
+        case "clearStatus": statusMsg = ""; statusErr = false; pushManagerState()
+        case "refresh": statusMsg = "Refreshing..."; statusErr = false; pushManagerState(); refreshCatalog()
         case "signin": signInGitHub()
-        case "signout": deleteGitHubTokens(); statusMsg = "Signed out."; pushManagerState()
+        case "cancelSignIn": deviceHandle?.cancel(); deviceHandle = nil; deviceFlow = nil; statusMsg = ""; statusErr = false; pushManagerState()
+        case "signout": deleteGitHubTokens(); statusMsg = "Signed out."; statusErr = false; pushManagerState()
+        case "toggleLogin": toggleLoginItem()
+        case "restartImp": restartIntoNewImp()
+        case "copyText": if let t = d["text"] as? String { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }
+        case "openURL": if let s = d["url"] as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
+        case "openLog":
+            guard let id = d["id"] as? String else { return }
+            let u = logsDir.appendingPathComponent("\(id).log")
+            if FileManager.default.fileExists(atPath: u.path) { NSWorkspace.shared.open(u) }
+            else { statusMsg = "No log file yet for \(id)."; statusErr = false; pushManagerState() }
         case "addCatalog":
-            guard let raw = d["repo"] as? String, let repo = normalizeRepo(raw) else { statusMsg = "Enter owner/repo."; pushManagerState(); return }
+            guard let raw = d["repo"] as? String, let repo = normalizeRepo(raw) else { statusMsg = "Enter owner/repo."; statusErr = true; pushManagerState(); return }
             if !config.catalogs.contains(repo) { config.catalogs.append(repo); saveConfig(config) }
-            statusMsg = "Added catalog \(repo)."; pushManagerState(); refreshCatalog()
+            statusMsg = "Added catalog \(repo)."; statusErr = false; pushManagerState(); refreshCatalog()
         case "removeCatalog":
-            if let repo = d["repo"] as? String { config.catalogs.removeAll { $0 == repo }; saveConfig(config); refreshCatalog() }
+            if let repo = d["repo"] as? String { config.catalogs.removeAll { $0 == repo }; saveConfig(config); statusErr = false; refreshCatalog() }
         case "install":
-            guard let repo = d["repo"] as? String else { return }
+            guard let repo = d["repo"] as? String, busyRepo == nil else { return }
             let old = config.installed.values.first(where: { $0.repo == repo }).flatMap { procs.removeValue(forKey: $0.manifest.id) }
-            statusMsg = "Installing \(repo)..."; pushManagerState()
+            busyRepo = repo; statusMsg = "Installing \(repo)..."; statusErr = false; pushManagerState()
             DispatchQueue.global().async { [weak self] in
                 old?.stop(); var cfg = loadConfig(); let err = installPluginRepo(repo, config: &cfg)
-                DispatchQueue.main.async { self?.config = loadConfig(); self?.reconcileProcs(); self?.statusMsg = err ?? "Installed \(repo)."; self?.pushManagerState() }
+                DispatchQueue.main.async { self?.busyRepo = nil; self?.config = loadConfig(); self?.reconcileProcs(); self?.statusErr = err != nil; self?.statusMsg = err ?? "Installed \(repo)."; self?.pushManagerState() }
             }
         case "uninstall":
             guard let id = d["id"] as? String else { return }
             procs[id]?.stop(); procs.removeValue(forKey: id); menus.removeValue(forKey: id)
             var cfg = loadConfig(); let err = uninstallPlugin(id, config: &cfg)
-            config = loadConfig(); statusMsg = err ?? "Uninstalled \(id)."; pushManagerState()
+            config = loadConfig(); statusErr = err != nil; statusMsg = err ?? "Uninstalled \(id)."; pushManagerState()
         case "toggle":
             guard let id = d["id"] as? String, var inst = config.installed[id] else { return }
             inst.enabled.toggle(); config.installed[id] = inst; saveConfig(config); reconcileProcs(); pushManagerState()
-        case "update": statusMsg = "Checking for updates..."; pushManagerState(); checkUpdates(manual: true)
+        case "update": statusMsg = "Checking for updates..."; statusErr = false; pushManagerState(); checkUpdates(manual: true)
         default: break
         }
     }
 }
 
-@MainActor func runTray(openManager: Bool = false) -> Int32 {
-    guard let fd = acquireTrayLock() else { return 0 }
+@MainActor func runTray(openManager: Bool = false, finderLaunch: Bool = false) -> Int32 {
+    var fd: Int32 = -1
+    if !finderLaunch { guard let f = acquireTrayLock() else { return 0 }; fd = f }
     let app = NSApplication.shared; app.setActivationPolicy(.accessory)
-    let host = TrayHost(); host.lockFD = fd; host.openManagerOnStart = openManager; app.delegate = host
+    let host = TrayHost(); host.lockFD = fd; host.openManagerOnStart = openManager; host.finderLaunch = finderLaunch; app.delegate = host
     withExtendedLifetime(host) { app.run() }
     return 0
 }
-
-private let managerHTML = """
-<!doctype html><html><head><meta charset=utf-8><style>
-:root{color-scheme:light dark;font:13px -apple-system,sans-serif}body{margin:16px;background:Canvas;color:CanvasText}
-.r,.b{display:flex;gap:8px;align-items:center;justify-content:space-between}.b{margin-bottom:12px;flex-wrap:wrap}
-.c{border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:8px;padding:10px 12px;margin:8px 0}
-.m{opacity:.65;font-size:12px}input{flex:1;padding:5px 8px;border-radius:6px;border:1px solid color-mix(in srgb,CanvasText 25%,transparent);background:Field;color:FieldText}
-button{padding:4px 10px;border-radius:6px;cursor:pointer}h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;opacity:.7}
-</style></head><body><div id=app>Loading...</div><script>
-const post=m=>webkit.messageHandlers.imp.postMessage(m),esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-window.render=s=>{
-  const byRepo={},seen=new Set(),all=[]; for(const p of Object.values(s.installed||{})) byRepo[p.repo]=p;
-  for(const it of s.items||[]){ seen.add(it.repo); all.push(it); }
-  for(const p of Object.values(s.installed||{})) if(!seen.has(p.repo)) all.push({repo:p.repo,name:p.manifest.name,description:p.manifest.description||'',manifest:p.manifest});
-  let h=`<div class=b><b>Imp v${esc(s.version)}</b><div class=r>${s.login?`<span class=m>@${esc(s.login)}</span><button onclick="post({cmd:'signout'})">Sign out</button>`:`<button onclick="post({cmd:'signin'})">Sign in to GitHub</button>`}<button onclick="post({cmd:'update'})">Check Updates</button><button onclick="post({cmd:'refresh'})">Refresh</button></div></div>`;
-  if(s.status) h+=`<div class=m style="margin-bottom:8px">${esc(s.status)}</div>`;
-  h+=`<h3>Catalogs</h3><div class=b><input id=cat placeholder="owner/repo (e.g. AnswerDotAI/imp-catalog)"><button onclick="post({cmd:'addCatalog',repo:document.getElementById('cat').value})">Add</button></div>`;
-  for(const c of s.catalogs||[]) h+=`<div class="c r"><span>${esc(c)}</span><button onclick="post({cmd:'removeCatalog',repo:'${esc(c)}'})">Remove</button></div>`;
-  h+=`<h3>Plugins & Tools</h3>`+(all.length?'':`<div class=m>No catalog items yet. Add a catalog repo above or run an .impsh setup script.</div>`);
-  for(const it of all){ const inst=byRepo[it.repo],m=it.manifest;
-    const btns=inst?(m&&m.kind==='plugin'?`<button onclick="post({cmd:'toggle',id:'${esc(inst.manifest.id)}'})">${inst.enabled?'Disable':'Enable'}</button>`:'')+`<button onclick="post({cmd:'install',repo:'${esc(it.repo)}'})">Reinstall</button><button onclick="post({cmd:'uninstall',id:'${esc(inst.manifest.id)}'})">Uninstall</button>`:(m?`<button onclick="post({cmd:'install',repo:'${esc(it.repo)}'})">Install</button>`:'');
-    h+=`<div class=c><div class=r><div><b>${esc(it.name)}</b> <span class=m>${esc(it.repo)}${inst?' · v'+esc(inst.version):''}</span><div class=m>${esc(it.error||it.description)}</div></div><div class=r>${btns}</div></div></div>`;
-  }
-  document.getElementById('app').innerHTML=h;
-}; post({cmd:'ready'});
-</script></body></html>
-"""

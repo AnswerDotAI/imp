@@ -9,7 +9,7 @@ let openManagerNotif = Notification.Name("com.answerdotai.imp.openManager")
 private var homeDir: URL { FileManager.default.homeDirectoryForCurrentUser }
 private var configURL: URL { homeDir.appendingPathComponent(".config/imp/config.json") }
 var pluginsDir: URL { homeDir.appendingPathComponent("Library/Application Support/Imp/plugins") }
-private var logsDir: URL { homeDir.appendingPathComponent("Library/Logs/Imp") }
+var logsDir: URL { homeDir.appendingPathComponent("Library/Logs/Imp") }
 
 func loadConfig() -> ImpConfig { (try? Data(contentsOf: configURL)).flatMap { try? JSONDecoder().decode(ImpConfig.self, from: $0) } ?? ImpConfig() }
 func saveConfig(_ cfg: ImpConfig) {
@@ -30,6 +30,13 @@ func removeCatalog(_ raw: String) -> Int32 {
     let target = normalizeRepo(raw) ?? raw; var cfg = loadConfig()
     cfg.catalogs.removeAll { $0 == target }; saveConfig(cfg); notifyConfigChanged()
     print("catalog removed: \(target)"); return 0
+}
+
+func installPluginCLI(_ raw: String) -> Int32 {
+    guard let repo = normalizeRepo(raw) else { FileHandle.standardError.write("Imp: expected owner/repo, got \(raw)\n".data(using: .utf8)!); return usageExit }
+    var cfg = loadConfig()
+    if let err = installPluginRepo(repo, config: &cfg) { FileHandle.standardError.write("Imp: \(err)\n".data(using: .utf8)!); return 1 }
+    notifyConfigChanged(); print("installed: \(repo)"); return 0
 }
 
 struct CatalogItem: Codable, Sendable { var repo, catalog, name, description: String; var manifest: PluginManifest?; var error: String? }
@@ -56,7 +63,7 @@ private func runScript(_ data: Data) -> String? {
     let f = FileManager.default.temporaryDirectory.appendingPathComponent("imp-\(UUID().uuidString).sh")
     defer { try? FileManager.default.removeItem(at: f) }
     do { try data.write(to: f) } catch { return error.localizedDescription }
-    var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid())
+    var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid()); if let r = Bundle.main.resourceURL?.path { env["IMP_RESOURCES"] = r }
     let (rc, out) = runCmd("/bin/bash", [f.path], env: env)
     return rc == 0 ? nil : (out.isEmpty ? "script exited \(rc)" : out)
 }
@@ -132,7 +139,7 @@ final class PluginProc: @unchecked Sendable {
         let exe = pluginsDir.appendingPathComponent(plugin.manifest.id).appendingPathComponent(bin)
         guard FileManager.default.fileExists(atPath: exe.path) else { return }
         let p = Process(), inPipe = Pipe(), outPipe = Pipe()
-        var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid()); env["IMP_PLUGIN_ID"] = plugin.manifest.id; env["IMP_PLUGIN_VERSION"] = plugin.version
+        var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid()); env["IMP_PLUGIN_ID"] = plugin.manifest.id; env["IMP_PLUGIN_VERSION"] = plugin.version; if let r = Bundle.main.resourceURL?.path { env["IMP_RESOURCES"] = r }
         p.executableURL = exe; p.arguments = plugin.manifest.args ?? []; p.environment = env; p.standardInput = inPipe; p.standardOutput = outPipe
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
         let logURL = logsDir.appendingPathComponent("\(plugin.manifest.id).log")

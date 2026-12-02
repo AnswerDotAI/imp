@@ -53,7 +53,7 @@ def build_imp_pkg(
 )->Path: # Built `dist/Install-Imp.pkg` path
     "Build, sign, and optionally notarize the per-user `.pkg` installer for Imp"
     pkg = mk_pkg(imp_dir/'dist/Install-Imp.pkg', 'com.answerdotai.imp.installer', version=imp_version(),
-        scripts=imp_dir/'install.sh', title='Imp', identity=identity,
+        scripts=imp_dir/'install.sh', title='Imp', identity=identity, host_architectures='arm64',
         welcome='Installs Imp into ~/Applications and registers .impsh scripts. No administrator password is required.',
         conclusion='Installed Imp. You can now double-click .impsh files to run them.')
     return notarize(pkg, profile=profile) if profile else pkg

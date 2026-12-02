@@ -2,7 +2,7 @@
 # Install Imp: curl -fsSL https://raw.githubusercontent.com/AnswerDotAI/imp/main/install.sh | sh
 set -eu
 
-[ "$(uname -m)" = arm64 ] || { echo "Imp needs Apple Silicon." >&2; exit 1; }
+[ "$(uname -m)" = arm64 ] || [ "$(sysctl -in hw.optional.arm64)" = 1 ] || { echo "Imp needs Apple Silicon." >&2; exit 1; }
 
 url=${IMP_URL:-https://github.com/AnswerDotAI/imp/releases/latest/download/Imp.app.zip}
 tmp=$(mktemp -d)

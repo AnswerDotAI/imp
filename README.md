@@ -45,6 +45,7 @@ To upgrade immediately, run `Imp --update` (or re-run the installer); every gran
     Imp --tray                               run the Imp menu bar plugin host
     Imp --add-catalog <owner/repo>           subscribe to a GitHub catalog repo
     Imp --remove-catalog <owner/repo>        remove a subscribed catalog repo
+    Imp --install <owner/repo>               install or update a plugin repo
 
 Imp finds the command the way a shell does, so `Imp pytest` works as well as `Imp /path/to/pytest`, and an executable script with a shebang runs as `Imp ./watch_keys.py`. Whatever it runs keeps Imp's permissions, including anything that program starts in turn.
 
@@ -64,11 +65,11 @@ When running from `~/Applications/Imp.app`, `Imp` checks GitHub Releases at most
 
 ## Menu bar and plugins
 
-Launching `Imp.app` from Spotlight or `~/Applications` (or running `Imp --tray`) starts `Imp` in the menu bar. Open `Manage Plugins...` to add catalog repositories, sign in to GitHub for private repositories, toggle `Launch at Login`, and install, enable, disable, update, or uninstall tools. `Imp --add-catalog <owner/repo>` and `Imp --remove-catalog <owner/repo>` edit the subscribed catalog list in `~/.config/imp/config.json` and refresh a running tray host immediately.
+Launching `Imp.app` from Spotlight or `~/Applications` (or running `Imp --tray`) starts `Imp` in the menu bar. Open `Manage Plugins...` to add catalog repositories, sign in to GitHub for private repositories, toggle `Launch at Login`, open plugin logs, and install, enable, disable, update, or uninstall tools. `Imp --add-catalog <owner/repo>`, `Imp --remove-catalog <owner/repo>`, and `Imp --install <owner/repo>` update `~/.config/imp/config.json` from the command line and refresh a running tray host immediately.
 
 Clicking `Sign in to GitHub...` runs GitHub App Device Flow (`Answer.AI Imp`, Contents read-only; override the client ID with `IMP_GITHUB_CLIENT_ID`), copies the one-time code to the clipboard, opens `https://github.com/login/device`, stores the access and refresh tokens in macOS Keychain, and rotates single-use refresh tokens automatically.
 
-A catalog repository provides `catalog.json` (`{"name": "...", "repos": ["owner/repo", ...]}`), and each listed repository provides `imp.json` (`id`, `name`, `description`, `kind`: `"plugin"` or `"installer"`, `asset` template with `{tag}`/`{version}`, optional `sha256` asset name, `bin` and `args` or `install`/`uninstall` script paths, and optional `permissions`). `Imp` verifies SHA-256 checksums, prompts for missing TCC permissions via `--grant`, runs enabled plugins as child processes with `IMP_BIN`, `IMP_PLUGIN_ID`, and `IMP_PLUGIN_VERSION` set, logs stderr to `~/Library/Logs/Imp/<id>.log`, and checks GitHub Releases every 24 hours to restart updated plugins and notify when `Imp` itself is ready to restart.
+A catalog repository provides `catalog.json` (`{"name": "...", "repos": ["owner/repo", ...]}`), and each listed repository provides `imp.json` (`id`, `name`, `description`, `kind`: `"plugin"` or `"installer"`, `asset` template with `{tag}`/`{version}`, optional `sha256` asset name, `bin` and `args` or `install`/`uninstall` script paths, and optional `permissions`). `Imp` verifies SHA-256 checksums, prompts for missing TCC permissions via `--grant`, runs enabled plugins as child processes with `IMP_BIN`, `IMP_PLUGIN_ID`, `IMP_PLUGIN_VERSION`, and `IMP_RESOURCES` set, logs stderr to `~/Library/Logs/Imp/<id>.log`, and checks GitHub Releases every 24 hours to restart updated plugins and notify when `Imp` itself is ready to restart.
 
 Plugins drive their submenu over JSON lines on stdio: write `{"title": "...", "items": [{"title", "id", "enabled", "checked", "sep", "items": [...]}]}` to stdout, read `{"click": "<id>"}` from stdin, and invoke `$IMP_BIN --web`, `--alert`, or `--notify` for popups and notifications.
 
@@ -108,10 +109,11 @@ Anything you run through Imp has every permission Imp has been granted. That is 
 
 Needs Xcode and, for signing, a Developer ID certificate.
 
+    vp build --logLevel warn
     swift build -c release
     swift test
 
-The helpers in `fastcocoa.swifttool` and `devtool.py` build the package, assemble and sign `Imp.app`, produce `dist/Imp.app.zip` with `ditto`, build and notarize `dist/Install-Imp.pkg`, and publish GitHub Releases (then bump `impVersion`) with `release_imp()`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
+The helpers in `fastcocoa.swifttool` and `devtool.py` build the Svelte settings UI (`build_imp_ui()` into `build/ui/`, bundled at `Contents/Resources/ui/`), compile and sign `Imp.app`, produce `dist/Imp.app.zip` with `ditto`, build and notarize `dist/Install-Imp.pkg`, and publish GitHub Releases (then bump `impVersion`) with `release_imp()`. An unsigned or ad-hoc-signed build works, but its permissions are keyed to the exact binary, so they are lost on every rebuild.
 
 The `Imp` target is Swift, with pure parsing helpers in `ImpCore`. Alongside it, `CImp` is a small C target for the declarations Swift cannot see: two `libSystem` functions Apple exports without declaring in any header, and the `wait(2)` status macros. `Sources/CImp/include/CImp.apinotes` then annotates that header so Swift imports it with the correct optional types and readable names, which is worth reading before adding anything to the shim.
 

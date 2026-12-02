@@ -99,50 +99,49 @@ func ghCurrentUser(token: String) -> String? {
     return c == 200 ? (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["login"] as? String : nil
 }
 
-@MainActor func startGitHubDeviceFlow(onDone: @escaping @MainActor (String?) -> Void) {
-    let cid = githubClientID()
-    guard !cid.isEmpty else { onDone("GitHub App Client ID not configured (set IMP_GITHUB_CLIENT_ID)."); return }
+struct DeviceFlowInfo: Encodable, Sendable { let code, uri: String }
+
+final class DeviceFlowHandle: @unchecked Sendable {
+    private let cancelled = Box(false)
+    var isCancelled: Bool { cancelled.v }
+    func cancel() { cancelled.v = true }
+}
+
+@MainActor func startGitHubDeviceFlow(
+    onCode: @escaping @MainActor (DeviceFlowInfo) -> Void,
+    onDone: @escaping @MainActor (String?) -> Void
+) -> DeviceFlowHandle {
+    let handle = DeviceFlowHandle(), cid = githubClientID()
+    guard !cid.isEmpty else { onDone("GitHub App Client ID not configured (set IMP_GITHUB_CLIENT_ID)."); return handle }
     DispatchQueue.global().async {
         guard let j = postForm("https://github.com/login/device/code", [("client_id", cid)]),
               let dc = j["device_code"] as? String, let uc = j["user_code"] as? String, let uri = j["verification_uri"] as? String else {
-            DispatchQueue.main.async { onDone("GitHub device flow failed.") }; return
+            DispatchQueue.main.async { if !handle.isCancelled { onDone("GitHub device flow failed.") } }; return
         }
-        let interval = Box((j["interval"] as? Double) ?? 5), expires = Date().addingTimeInterval((j["expires_in"] as? Double) ?? 900), cancelled = Box(false)
+        let interval = Box((j["interval"] as? Double) ?? 5), expires = Date().addingTimeInterval((j["expires_in"] as? Double) ?? 900)
         DispatchQueue.main.async {
+            guard !handle.isCancelled else { return }
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(uc, forType: .string)
+            onCode(DeviceFlowInfo(code: uc, uri: uri))
             if let u = URL(string: uri) { NSWorkspace.shared.open(u) }
-            let codeLbl = NSTextField(labelWithString: uc); codeLbl.font = .monospacedSystemFont(ofSize: 26, weight: .bold); codeLbl.alignment = .center
-            let hint = NSTextField(wrappingLabelWithString: "Code copied to clipboard. Paste it at \(uri) to authorize Imp.")
-            hint.font = .systemFont(ofSize: 12); hint.textColor = .secondaryLabelColor; hint.alignment = .center
-            let cancelBtn = NSButton(title: "Cancel", target: nil, action: nil); cancelBtn.keyEquivalent = "\u{1b}"
-            let stack = NSStackView(views: [codeLbl, hint, cancelBtn])
-            stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX; stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
-            stack.translatesAutoresizingMaskIntoConstraints = true
-            let panel = makePanel("Sign in to GitHub", stack, w: 380, h: 170, frame: nil)
-            let finish: @MainActor (String?) -> Void = { msg in
-                guard !cancelled.v else { return }; cancelled.v = true; panel.delegate = nil; panel.close(); onDone(msg)
+        }
+        while !handle.isCancelled && Date() < expires {
+            Thread.sleep(forTimeInterval: interval.v); if handle.isCancelled { return }
+            guard let pj = postForm("https://github.com/login/oauth/access_token",
+                [("client_id", cid), ("device_code", dc), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]) else { continue }
+            if let at = pj["access_token"] as? String {
+                let exp = (pj["expires_in"] as? Double).map { Date().addingTimeInterval($0) }
+                saveGitHubTokens(GitHubTokens(accessToken: at, refreshToken: pj["refresh_token"] as? String, expiresAt: exp, login: ghCurrentUser(token: at)))
+                DispatchQueue.main.async { if !handle.isCancelled { onDone(nil) } }; return
             }
-            let act = ClosureTarget { finish(nil) }
-            cancelBtn.target = act; cancelBtn.action = #selector(ClosureTarget.fire); panel.delegate = act
-            objc_setAssociatedObject(panel, &closureKey, act, .OBJC_ASSOCIATION_RETAIN)
-            NSApplication.shared.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil)
-            DispatchQueue.global().async {
-                while !cancelled.v && Date() < expires {
-                    Thread.sleep(forTimeInterval: interval.v); if cancelled.v { return }
-                    guard let pj = postForm("https://github.com/login/oauth/access_token",
-                        [("client_id", cid), ("device_code", dc), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]) else { continue }
-                    if let at = pj["access_token"] as? String {
-                        let exp = (pj["expires_in"] as? Double).map { Date().addingTimeInterval($0) }
-                        saveGitHubTokens(GitHubTokens(accessToken: at, refreshToken: pj["refresh_token"] as? String, expiresAt: exp, login: ghCurrentUser(token: at)))
-                        DispatchQueue.main.async { finish(nil) }; return
-                    }
-                    if pj["error"] as? String == "slow_down" { interval.v += 5 }
-                    else if let e = pj["error"] as? String, e != "authorization_pending" { DispatchQueue.main.async { finish("GitHub sign-in: \(e)") }; return }
-                }
-                if !cancelled.v { DispatchQueue.main.async { finish("GitHub sign-in timed out.") } }
+            if pj["error"] as? String == "slow_down" { interval.v += 5 }
+            else if let e = pj["error"] as? String, e != "authorization_pending" {
+                DispatchQueue.main.async { if !handle.isCancelled { onDone("GitHub sign-in: \(e)") } }; return
             }
         }
+        if !handle.isCancelled { DispatchQueue.main.async { onDone("GitHub sign-in timed out.") } }
     }
+    return handle
 }
 
 nonisolated(unsafe) var closureKey: UInt8 = 0

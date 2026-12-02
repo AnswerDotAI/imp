@@ -1,0 +1,17 @@
+{
+  "name": "imp-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build --logLevel warn"
+  },
+  "dependencies": {
+    "@answerdotai/answerui": ">=0.0.11",
+    "@lucide/svelte": "^1.70.0",
+    "svelte": "^5.57.3"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "vite-plus": ">=1.7.0"
+  }
+}

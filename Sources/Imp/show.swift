@@ -11,41 +11,34 @@ final class Box<T>: @unchecked Sendable {
     init(_ v: T) { self.v = v }
 }
 
-func notifyAuthorized() -> Bool {
-    let sem = DispatchSemaphore(value: 0), ok = Box(false)
-    UNUserNotificationCenter.current().getNotificationSettings { s in
-        ok.v = s.authorizationStatus == .authorized
-        sem.signal()
-    }
-    sem.wait()
-    return ok.v
+private func awaitSync<T>(_ initial: T, _ body: (@escaping @Sendable (T) -> Void) -> Void) -> T {
+    let sem = DispatchSemaphore(value: 0), res = Box(initial)
+    body { res.v = $0; sem.signal() }
+    sem.wait(); return res.v
 }
+
+func notifyAuthorized() -> Bool { awaitSync(false) { d in UNUserNotificationCenter.current().getNotificationSettings { d($0.authorizationStatus == .authorized) } } }
 
 /// On macOS the authorization request is a banner, not a modal: clicking it opens Settings
 /// and fires the completion with false before the person has decided anything. So only a
 /// true return is definitive; false means "not yet", and the caller must poll.
-func notifyRequest() -> Bool {
-    let sem = DispatchSemaphore(value: 0), ok = Box(false)
-    UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { g, _ in
-        ok.v = g
-        sem.signal()
-    }
-    sem.wait()
-    return ok.v
-}
+func notifyRequest() -> Bool { awaitSync(false) { d in UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { g, _ in d(g) } } }
 
-func notify(_ title: String, _ body: String) -> Int32 {
-    let content = UNMutableNotificationContent()
-    content.title = title
-    content.body = body
-    let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-    let sem = DispatchSemaphore(value: 0), err = Box<Error?>(nil)
-    UNUserNotificationCenter.current().add(req) { e in
-        err.v = e
-        sem.signal()
+func notify(_ title: String, _ body: String, cmd: String? = nil, actions: [(String, String)] = []) -> Int32 {
+    let nc = UNUserNotificationCenter.current(), content = UNMutableNotificationContent()
+    content.title = title; content.body = body
+    if let cmd { content.userInfo["cmd"] = cmd }
+    if !actions.isEmpty {
+        let catId = "imp." + actions.map(\.0).joined(separator: "|")
+        let acts = actions.enumerated().map { UNNotificationAction(identifier: "a\($0)", title: $1.0, options: []) }
+        content.userInfo["actions"] = Dictionary(uniqueKeysWithValues: actions.enumerated().map { ("a\($0)", $1.1) })
+        content.categoryIdentifier = catId
+        // Merge with existing categories. Replacing the whole set strips buttons from earlier notifications.
+        var cats = awaitSync(Set<UNNotificationCategory>()) { nc.getNotificationCategories(completionHandler: $0) }.filter { $0.identifier != catId }
+        cats.insert(UNNotificationCategory(identifier: catId, actions: acts, intentIdentifiers: [], options: []))
+        nc.setNotificationCategories(cats)
     }
-    sem.wait()
-    guard let e = err.v else { return 0 }
+    guard let e = awaitSync(nil as Error?, { nc.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil), withCompletionHandler: $0) }) else { return 0 }
     FileHandle.standardError.write("Imp: \(e.localizedDescription)\n".data(using: .utf8)!)
     return 1
 }

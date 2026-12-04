@@ -148,14 +148,14 @@ final class PluginProc: @unchecked Sendable {
         do { try p.run() } catch { return }
         proc = p; stdinFH = inPipe.fileHandleForWriting; startedAt = Date()
         outPipe.fileHandleForWriting.closeFile(); inPipe.fileHandleForReading.closeFile()
-        let outFH = outPipe.fileHandleForReading, id = plugin.manifest.id, name = plugin.manifest.name
+        let outFH = outPipe.fileHandleForReading, id = plugin.manifest.id, name = plugin.manifest.name, onMenu = self.onMenu
         DispatchQueue.global().async { [weak self] in
             var buf = Data()
             while case let chunk = outFH.availableData, !chunk.isEmpty {
                 buf.append(chunk)
                 while let nl = buf.firstIndex(of: 0x0a) {
                     let line = Data(buf[..<nl]); buf.removeSubrange(...nl)
-                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { self?.onMenu(id, spec) } }
+                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { onMenu(id, spec) } }
                 }
             }
             p.waitUntilExit()

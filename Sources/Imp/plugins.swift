@@ -80,7 +80,7 @@ func installPluginRepo(_ repo: String, config: inout ImpConfig) -> String? {
         guard let path = m.install, let sd = ghRawFile(repo: repo, path: path) else { return "Cannot fetch installer script \(m.install ?? "")" }
         if let err = runScript(sd) { return err }
         let ver = ghLatestRelease(repo: repo).map { $0.tag_name.hasPrefix("v") ? String($0.tag_name.dropFirst()) : $0.tag_name } ?? "main"
-        config.installed[m.id] = InstalledPlugin(repo: repo, version: ver, enabled: true, manifest: m); saveConfig(config); return nil
+        config.installed[m.id] = InstalledPlugin(repo: repo, version: ver, enabled: true, manifest: m, installedAt: Int(Date().timeIntervalSince1970 * 1000)); saveConfig(config); return nil
     }
     guard let rel = ghLatestRelease(repo: repo) else { return "No GitHub Release found for \(repo)" }
     guard let assetTpl = m.asset, let binName = m.bin else { return "imp.json missing asset or bin" }
@@ -110,7 +110,7 @@ func installPluginRepo(_ repo: String, config: inout ImpConfig) -> String? {
         if fm.fileExists(atPath: destDir.path) { _ = try fm.replaceItemAt(destDir, withItemAt: srcDir) } else { try fm.moveItem(at: srcDir, to: destDir) }
     } catch { return "Install swap failed: \(error.localizedDescription)" }
     let ver = rel.tag_name.hasPrefix("v") ? String(rel.tag_name.dropFirst()) : rel.tag_name
-    config.installed[m.id] = InstalledPlugin(repo: repo, version: ver, enabled: config.installed[m.id]?.enabled ?? true, manifest: m)
+    config.installed[m.id] = InstalledPlugin(repo: repo, version: ver, enabled: config.installed[m.id]?.enabled ?? true, manifest: m, installedAt: Int(Date().timeIntervalSince1970 * 1000))
     saveConfig(config)
     let missing = (m.permissions ?? []).filter { !checkName($0) }
     if !missing.isEmpty {

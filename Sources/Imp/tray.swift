@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import ImpCore
 import ServiceManagement
+import UserNotifications
 import WebKit
 
 private var trayLockURL: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/com.answerdotai.imp/tray.lock") }
@@ -18,15 +19,18 @@ private func acquireTrayLock() -> Int32? {
     return fd
 }
 
-@MainActor final class TrayHost: NSObject, NSApplicationDelegate, NSMenuDelegate, WKScriptMessageHandler, NSWindowDelegate {
+@MainActor final class TrayHost: NSObject, NSApplicationDelegate, NSMenuDelegate, WKScriptMessageHandler, NSWindowDelegate, UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem?, config = loadConfig(), procs = [String: PluginProc](), menus = [String: MenuSpec]()
     var pendingImpUpdate: String?, catalogItems = [CatalogItem](), statusMsg = "", statusErr = false, busyRepo: String?, lockFD: Int32 = -1; var deviceFlow: DeviceFlowInfo?, deviceHandle: DeviceFlowHandle?
-    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false, finderLaunch = false, trayStarted = false, handledScript = false
+    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false, finderLaunch = false, trayStarted = false, handledLaunch = false, lastNotifAt = Date.distantPast
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        // A notification click can cold-launch Imp via the Finder path. Skip tray startup and let didReceive handle it.
+        if n.userInfo?[NSApplication.launchUserNotificationUserInfoKey] != nil { handledLaunch = true }
         if !finderLaunch { setupTray(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, !self.handledScript else { return }
+            guard let self, !self.handledLaunch else { return }
             guard let fd = acquireTrayLock() else { exit(0) }
             self.lockFD = fd; self.setupTray()
         }
@@ -52,14 +56,31 @@ private func acquireTrayLock() -> Int32? {
     func application(_ app: NSApplication, open urls: [URL]) {
         let paths = urls.map(\.path); guard !paths.isEmpty else { return }
         if !trayStarted {
-            handledScript = true; maybeUpdateAndReopen(paths)
+            handledLaunch = true; maybeUpdateAndReopen(paths)
             var rc: Int32 = 0; for p in paths { rc = openScript(p) }
             exit(rc)
         }
         let p = Process(); p.executableURL = URL(fileURLWithPath: exePath(getpid())); p.arguments = ["--open"] + paths; try? p.run()
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if trayStarted { openManager() }; return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Clicking a notification while the tray is running also triggers reopen. Suppress openManager briefly after a click.
+        if trayStarted && Date().timeIntervalSince(lastNotifAt) > 1.5 { openManager() }
+        return true
+    }
     func applicationWillTerminate(_ n: Notification) { for pr in procs.values { pr.stop() }; procs.removeAll(); if lockFD >= 0 { close(lockFD) } }
+    // Show banners even when Imp is frontmost. macOS suppresses them by default.
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list] }
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
+        // Banner click triggers the first action (a0); named buttons pass their own identifier.
+        let id = r.actionIdentifier == UNNotificationDefaultActionIdentifier ? "a0" : r.actionIdentifier
+        let cmd = (r.notification.request.content.userInfo["actions"] as? [String: String])?[id]
+        await handleNotif(cmd)
+    }
+    private func handleNotif(_ cmd: String?) {
+        handledLaunch = true; lastNotifAt = Date()
+        if let cmd { let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-lc", cmd]; try? p.run() }
+        if !trayStarted { exit(0) }
+    }
 
     func reconcileProcs() {
         let wanted = Set(config.installed.values.filter { $0.manifest.kind == "plugin" && $0.enabled }.map(\.manifest.id))
@@ -139,24 +160,24 @@ private func acquireTrayLock() -> Int32? {
 
     func checkUpdates(manual: Bool) {
         let curCfg = config
-        DispatchQueue.global().async { [weak self] in
+        let host = Box(self)
+        Task.detached {
             if let v = checkAndInstallImpUpdate() {
-                DispatchQueue.main.async { self?.pendingImpUpdate = v; if notifyAuthorized() { _ = notify("Imp updated to \(v)", "Choose Restart Imp from the menu bar to apply.") } }
+                await MainActor.run { host.v.pendingImpUpdate = v; if notifyAuthorized() { _ = notify("Imp updated to \(v)", "Choose Restart Imp from the menu bar to apply.") } }
             }
             var updated = [String](), stoppedAny = false
             for (id, inst) in curCfg.installed where inst.manifest.kind == "plugin" {
                 guard let rel = ghLatestRelease(repo: inst.repo) else { continue }
                 let ver = rel.tag_name.hasPrefix("v") ? String(rel.tag_name.dropFirst()) : rel.tag_name
                 guard isNewer(ver, than: inst.version) else { continue }
-                let pr = Box<PluginProc?>(nil)
-                DispatchQueue.main.sync { MainActor.assumeIsolated { pr.v = self?.procs.removeValue(forKey: id) } }
-                if let p = pr.v { p.stop(); stoppedAny = true }
+                if let p = await MainActor.run(body: { host.v.procs.removeValue(forKey: id) }) { p.stop(); stoppedAny = true }
                 var cfg = loadConfig(); if installPluginRepo(inst.repo, config: &cfg) == nil { updated.append("\(inst.manifest.name) \(ver)") }
             }
-            DispatchQueue.main.async {
-                if stoppedAny || !updated.isEmpty { self?.config = loadConfig(); self?.reconcileProcs(); self?.pushManagerState() }
-                if !updated.isEmpty, notifyAuthorized() { _ = notify("Imp plugins updated", updated.joined(separator: ", ")) }
-                else if updated.isEmpty && manual { self?.statusMsg = "Everything is up to date."; self?.pushManagerState() }
+            let upd = updated, stopped = stoppedAny
+            await MainActor.run {
+                if stopped || !upd.isEmpty { host.v.config = loadConfig(); host.v.reconcileProcs(); host.v.pushManagerState() }
+                if !upd.isEmpty, notifyAuthorized() { _ = notify("Imp plugins updated", upd.joined(separator: ", ")) }
+                else if upd.isEmpty && manual { host.v.statusMsg = "Everything is up to date."; host.v.pushManagerState() }
             }
         }
     }

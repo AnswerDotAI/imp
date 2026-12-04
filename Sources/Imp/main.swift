@@ -268,7 +268,7 @@ func usage(_ code: Int32 = usageExit) -> Never {
            Imp --reset <a,b|all>        return categories to not-determined, so a dialog can come again
            Imp --status                 report every permission's state
            Imp --version                print the version
-           Imp --notify <title> [body] [--cmd <sh>] [--action <label>=<sh>]...  post a notification; click/buttons run <sh>
+           Imp --notify <title> [body] [--action <label>=<sh>]...  post a notification; buttons and banner click (first action) run <sh>
            Imp --alert <title> [body] [button...]  show a message box; the exit code is the button index
            Imp --web <title> [url|file|-]      show a web page in a panel; "-" reads HTML from stdin, no target is about:blank
            Imp --pick <title> [--keys <chars>] <item...>  choose by key: one char per item, or digits then letters; index to stdout
@@ -334,16 +334,16 @@ case "--grant", "--check":
     if args[1] == "--grant" { exit(grant(names)) }
     exit(check(names))
 case "--notify":
-    var rest = Array(args.dropFirst(2)), cmd: String? = nil, actions = [(String, String)]()
-    while let i = rest.firstIndex(where: { $0 == "--cmd" || $0 == "--action" }) {
+    var rest = Array(args.dropFirst(2)), actions = [(String, String)]()
+    while let i = rest.firstIndex(of: "--action") {
         guard i + 1 < rest.count else { usage() }
-        let flag = rest.remove(at: i), val = rest.remove(at: i)
-        if flag == "--cmd" { cmd = val }
-        else if let eq = val.firstIndex(of: "=") { actions.append((String(val[..<eq]), String(val[val.index(after: eq)...]))) }
-        else { usage() }
+        rest.remove(at: i)
+        let val = rest.remove(at: i)
+        guard let eq = val.firstIndex(of: "=") else { usage() }
+        actions.append((String(val[..<eq]), String(val[val.index(after: eq)...])))
     }
     guard !rest.isEmpty else { usage() }
-    exit(notify(rest[0], rest.count > 1 ? rest[1] : "", cmd: cmd, actions: actions))
+    exit(notify(rest[0], rest.count > 1 ? rest[1] : "", actions: actions))
 case "--alert":
     if args.count < 3 { usage() }
     let buttons = args.count > 4 ? Array(args[4...]) : ["OK"]

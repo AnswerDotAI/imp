@@ -71,8 +71,9 @@ private func acquireTrayLock() -> Int32? {
     // Show banners even when Imp is frontmost. macOS suppresses them by default.
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list] }
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
-        let info = r.notification.request.content.userInfo
-        let cmd = r.actionIdentifier == UNNotificationDefaultActionIdentifier ? info["cmd"] as? String : (info["actions"] as? [String: String])?[r.actionIdentifier]
+        // Banner click triggers the first action (a0); named buttons pass their own identifier.
+        let id = r.actionIdentifier == UNNotificationDefaultActionIdentifier ? "a0" : r.actionIdentifier
+        let cmd = (r.notification.request.content.userInfo["actions"] as? [String: String])?[id]
         await handleNotif(cmd)
     }
     private func handleNotif(_ cmd: String?) {

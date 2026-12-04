@@ -24,10 +24,9 @@ func notifyAuthorized() -> Bool { awaitSync(false) { d in UNUserNotificationCent
 /// true return is definitive; false means "not yet", and the caller must poll.
 func notifyRequest() -> Bool { awaitSync(false) { d in UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { g, _ in d(g) } } }
 
-func notify(_ title: String, _ body: String, cmd: String? = nil, actions: [(String, String)] = []) -> Int32 {
+func notify(_ title: String, _ body: String, actions: [(String, String)] = []) -> Int32 {
     let nc = UNUserNotificationCenter.current(), content = UNMutableNotificationContent()
     content.title = title; content.body = body
-    if let cmd { content.userInfo["cmd"] = cmd }
     if !actions.isEmpty {
         let catId = "imp." + actions.map(\.0).joined(separator: "|")
         let acts = actions.enumerated().map { UNNotificationAction(identifier: "a\($0)", title: $1.0, options: []) }

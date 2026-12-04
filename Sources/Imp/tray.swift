@@ -63,7 +63,7 @@ private func acquireTrayLock() -> Int32? {
 
     func reconcileProcs() {
         let wanted = Set(config.installed.values.filter { $0.manifest.kind == "plugin" && $0.enabled }.map(\.manifest.id))
-        for (id, pr) in procs where !wanted.contains(id) { pr.stop(); procs.removeValue(forKey: id); menus.removeValue(forKey: id) }
+        for (id, pr) in procs where !wanted.contains(id) || config.installed[id] != pr.plugin { pr.stop(); procs.removeValue(forKey: id); menus.removeValue(forKey: id) }
         for id in wanted where procs[id] == nil {
             guard let inst = config.installed[id] else { continue }
             let pr = PluginProc(inst) { [weak self] pid, spec in self?.menus[pid] = spec; self?.pushManagerState() }; procs[id] = pr; pr.start()

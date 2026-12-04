@@ -59,9 +59,9 @@ public struct PluginManifest: Codable, Sendable, Equatable {
 }
 
 public struct InstalledPlugin: Codable, Sendable, Equatable {
-    public var repo: String, version: String, enabled: Bool, manifest: PluginManifest
-    public init(repo: String, version: String, enabled: Bool = true, manifest: PluginManifest) {
-        self.repo = repo; self.version = version; self.enabled = enabled; self.manifest = manifest
+    public var repo: String, version: String, enabled: Bool, manifest: PluginManifest, installedAt: Int?
+    public init(repo: String, version: String, enabled: Bool = true, manifest: PluginManifest, installedAt: Int? = nil) {
+        self.repo = repo; self.version = version; self.enabled = enabled; self.manifest = manifest; self.installedAt = installedAt
     }
 }
 

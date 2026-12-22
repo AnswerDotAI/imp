@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import ImpCore
 import ServiceManagement
+import UserNotifications
 import WebKit
 
 private var trayLockURL: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/com.answerdotai.imp/tray.lock") }
@@ -18,15 +19,19 @@ private func acquireTrayLock() -> Int32? {
     return fd
 }
 
-@MainActor final class TrayHost: NSObject, NSApplicationDelegate, NSMenuDelegate, WKScriptMessageHandler, NSWindowDelegate {
+@MainActor final class TrayHost: NSObject, NSApplicationDelegate, NSMenuDelegate, WKScriptMessageHandler, NSWindowDelegate, UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem?, config = loadConfig(), procs = [String: PluginProc](), menus = [String: MenuSpec]()
     var pendingImpUpdate: String?, catalogItems = [CatalogItem](), statusMsg = "", statusErr = false, busyRepo: String?, lockFD: Int32 = -1; var deviceFlow: DeviceFlowInfo?, deviceHandle: DeviceFlowHandle?
-    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false, finderLaunch = false, trayStarted = false, handledScript = false
+    var managerPanel: NSPanel?, managerWeb: WKWebView?, openManagerOnStart = false, finderLaunch = false, trayStarted = false, handledLaunch = false, lastNotifAt = Date.distantPast
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        UNUserNotificationCenter.current().delegate = self
         if !finderLaunch { setupTray(); return }
+        if n.userInfo?[NSApplication.launchUserNotificationUserInfoKey] != nil {
+            handledLaunch = true; DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }; return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, !self.handledScript else { return }
+            guard let self, !self.handledLaunch else { return }
             guard let fd = acquireTrayLock() else { exit(0) }
             self.lockFD = fd; self.setupTray()
         }
@@ -52,14 +57,29 @@ private func acquireTrayLock() -> Int32? {
     func application(_ app: NSApplication, open urls: [URL]) {
         let paths = urls.map(\.path); guard !paths.isEmpty else { return }
         if !trayStarted {
-            handledScript = true; maybeUpdateAndReopen(paths)
+            handledLaunch = true; maybeUpdateAndReopen(paths)
             var rc: Int32 = 0; for p in paths { rc = openScript(p) }
             exit(rc)
         }
         let p = Process(); p.executableURL = URL(fileURLWithPath: exePath(getpid())); p.arguments = ["--open"] + paths; try? p.run()
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if trayStarted { openManager() }; return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if trayStarted && Date().timeIntervalSince(lastNotifAt) > 1.5 { openManager() }; return true }
     func applicationWillTerminate(_ n: Notification) { for pr in procs.values { pr.stop() }; procs.removeAll(); if lockFD >= 0 { close(lockFD) } }
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .list]) }
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let id = r.actionIdentifier == UNNotificationDefaultActionIdentifier ? "a0" : r.actionIdentifier
+        let cmd = (r.notification.request.content.userInfo["actions"] as? [String: String])?[id], finish = Box(done)
+        let run: @MainActor @Sendable () -> Void = {
+            self.handledLaunch = true; self.lastNotifAt = Date()
+            if let cmd {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-lc", cmd]
+                p.environment = scriptEnv(); p.standardInput = FileHandle.nullDevice; try? p.run()
+            }
+            finish.v()
+            if !self.trayStarted { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) } }
+        }
+        if Thread.isMainThread { MainActor.assumeIsolated { run() } } else { DispatchQueue.main.async(execute: run) }
+    }
 
     func reconcileProcs() {
         let wanted = Set(config.installed.values.filter { $0.manifest.kind == "plugin" && $0.enabled }.map(\.manifest.id))

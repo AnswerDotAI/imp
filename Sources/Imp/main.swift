@@ -49,16 +49,6 @@ func wait(_ pid: pid_t) -> Int32 {
     return exitStatus(of: status)
 }
 
-/// The AVFoundation-family categories need their usage string in Info.plist (`imp_plist`
-/// in this repo's devtool.py): macOS kills the process outright when one is requested without it.
-/// Each completion carries the person's actual answer, so a true return is definitive.
-func askSync(_ f: (@escaping @Sendable (Bool) -> Void) -> Void) -> Bool {
-    let sem = DispatchSemaphore(value: 0), ok = Box(false)
-    f { g in ok.v = g; sem.signal() }
-    sem.wait()
-    return ok.v
-}
-
 struct Perm {
     let name: String
     let pane: String       // Settings URL, printed when the one-shot dialog does not come
@@ -66,6 +56,9 @@ struct Perm {
     let request: () -> Bool?  // true confirms the grant (skip polling); false or nil decide nothing, so poll `check`
 }
 
+// The AVFoundation-family categories need their usage string in Info.plist (`imp_plist`
+// in this repo's devtool.py): macOS kills the process outright when one is requested without it.
+// Each completion carries the person's actual answer, so a true return is definitive.
 nonisolated(unsafe) let perms = [
     Perm(name: "accessibility", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
          check: { AXIsProcessTrusted() },
@@ -78,25 +71,25 @@ nonisolated(unsafe) let perms = [
          request: { notifyRequest() }),
     Perm(name: "microphone", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
          check: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
-         request: { askSync { AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0) } }),
+         request: { awaitSync(false) { AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0) } }),
     Perm(name: "camera", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
          check: { AVCaptureDevice.authorizationStatus(for: .video) == .authorized },
-         request: { askSync { AVCaptureDevice.requestAccess(for: .video, completionHandler: $0) } }),
+         request: { awaitSync(false) { AVCaptureDevice.requestAccess(for: .video, completionHandler: $0) } }),
     Perm(name: "speech", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
          check: { SFSpeechRecognizer.authorizationStatus() == .authorized },
-         request: { askSync { done in SFSpeechRecognizer.requestAuthorization { done($0 == .authorized) } } }),
+         request: { awaitSync(false) { done in SFSpeechRecognizer.requestAuthorization { done($0 == .authorized) } } }),
     Perm(name: "contacts", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts",
          check: { CNContactStore.authorizationStatus(for: .contacts) == .authorized },
-         request: { askSync { done in CNContactStore().requestAccess(for: .contacts) { g, _ in done(g) } } }),
+         request: { awaitSync(false) { done in CNContactStore().requestAccess(for: .contacts) { g, _ in done(g) } } }),
     Perm(name: "calendars", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
          check: { EKEventStore.authorizationStatus(for: .event) == .fullAccess },
-         request: { askSync { done in EKEventStore().requestFullAccessToEvents { g, _ in done(g) } } }),
+         request: { awaitSync(false) { done in EKEventStore().requestFullAccessToEvents { g, _ in done(g) } } }),
     Perm(name: "reminders", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders",
          check: { EKEventStore.authorizationStatus(for: .reminder) == .fullAccess },
-         request: { askSync { done in EKEventStore().requestFullAccessToReminders { g, _ in done(g) } } }),
+         request: { awaitSync(false) { done in EKEventStore().requestFullAccessToReminders { g, _ in done(g) } } }),
     Perm(name: "photos", pane: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos",
          check: { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized },
-         request: { askSync { done in PHPhotoLibrary.requestAuthorization(for: .readWrite) { done($0 == .authorized) } } }),
+         request: { awaitSync(false) { done in PHPhotoLibrary.requestAuthorization(for: .readWrite) { done($0 == .authorized) } } }),
 ]
 
 func perm(_ name: String) -> Perm? { perms.first { $0.name == name } }
@@ -268,7 +261,7 @@ func usage(_ code: Int32 = usageExit) -> Never {
            Imp --reset <a,b|all>        return categories to not-determined, so a dialog can come again
            Imp --status                 report every permission's state
            Imp --version                print the version
-           Imp --notify <title> [body]  post a notification
+           Imp --notify <title> [body] [--action <label>=<sh>]...  post a notification; buttons and banner click (first action) run <sh>
            Imp --alert <title> [body] [button...]  show a message box; the exit code is the button index
            Imp --web <title> [url|file|-]      show a web page in a panel; "-" reads HTML from stdin, no target is about:blank
            Imp --pick <title> [--keys <chars>] <item...>  choose by key: one char per item, or digits then letters; index to stdout
@@ -334,8 +327,21 @@ case "--grant", "--check":
     if args[1] == "--grant" { exit(grant(names)) }
     exit(check(names))
 case "--notify":
-    if args.count < 3 { usage() }
-    exit(notify(args[2], args.count > 3 ? args[3] : ""))
+    var pos = [String](), actions = [(String, String)](), i = 2
+    while i < args.count {
+        let a = args[i]
+        if a == "--" { pos += args[(i + 1)...]; break }
+        if a == "--action" {
+            i += 1; guard i < args.count else { usage() }
+            let kv = args[i].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard kv.count == 2, !kv[0].allSatisfy(\.isWhitespace), !kv[1].allSatisfy(\.isWhitespace) else { usage() }
+            actions.append((String(kv[0]), String(kv[1])))
+        } else if a.hasPrefix("--") { usage() }
+        else { pos.append(a) }
+        i += 1
+    }
+    guard pos.count == 1 || pos.count == 2 else { usage() }
+    exit(notify(pos[0], pos.count > 1 ? pos[1] : "", actions: actions))
 case "--alert":
     if args.count < 3 { usage() }
     let buttons = args.count > 4 ? Array(args[4...]) : ["OK"]

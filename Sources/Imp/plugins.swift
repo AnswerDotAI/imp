@@ -155,7 +155,7 @@ final class PluginProc: @unchecked Sendable {
                 buf.append(chunk)
                 while let nl = buf.firstIndex(of: 0x0a) {
                     let line = Data(buf[..<nl]); buf.removeSubrange(...nl)
-                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { self?.onMenu(id, spec) } }
+                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { [weak self] in self?.onMenu(id, spec) } }
                 }
             }
             p.waitUntilExit()

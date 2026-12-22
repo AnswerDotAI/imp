@@ -141,7 +141,7 @@ private func acquireTrayLock() -> Int32? {
         let curCfg = config
         DispatchQueue.global().async { [weak self] in
             if let v = checkAndInstallImpUpdate() {
-                DispatchQueue.main.async { self?.pendingImpUpdate = v; if notifyAuthorized() { _ = notify("Imp updated to \(v)", "Choose Restart Imp from the menu bar to apply.") } }
+                DispatchQueue.main.async { [weak self] in self?.pendingImpUpdate = v; if notifyAuthorized() { _ = notify("Imp updated to \(v)", "Choose Restart Imp from the menu bar to apply.") } }
             }
             var updated = [String](), stoppedAny = false
             for (id, inst) in curCfg.installed where inst.manifest.kind == "plugin" {
@@ -149,11 +149,11 @@ private func acquireTrayLock() -> Int32? {
                 let ver = rel.tag_name.hasPrefix("v") ? String(rel.tag_name.dropFirst()) : rel.tag_name
                 guard isNewer(ver, than: inst.version) else { continue }
                 let pr = Box<PluginProc?>(nil)
-                DispatchQueue.main.sync { MainActor.assumeIsolated { pr.v = self?.procs.removeValue(forKey: id) } }
+                DispatchQueue.main.sync { [weak self] in MainActor.assumeIsolated { pr.v = self?.procs.removeValue(forKey: id) } }
                 if let p = pr.v { p.stop(); stoppedAny = true }
                 var cfg = loadConfig(); if installPluginRepo(inst.repo, config: &cfg) == nil { updated.append("\(inst.manifest.name) \(ver)") }
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 if stoppedAny || !updated.isEmpty { self?.config = loadConfig(); self?.reconcileProcs(); self?.pushManagerState() }
                 if !updated.isEmpty, notifyAuthorized() { _ = notify("Imp plugins updated", updated.joined(separator: ", ")) }
                 else if updated.isEmpty && manual { self?.statusMsg = "Everything is up to date."; self?.pushManagerState() }

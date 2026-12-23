@@ -63,8 +63,7 @@ private func runScript(_ data: Data) -> String? {
     let f = FileManager.default.temporaryDirectory.appendingPathComponent("imp-\(UUID().uuidString).sh")
     defer { try? FileManager.default.removeItem(at: f) }
     do { try data.write(to: f) } catch { return error.localizedDescription }
-    var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid()); if let r = Bundle.main.resourceURL?.path { env["IMP_RESOURCES"] = r }
-    let (rc, out) = runCmd("/bin/bash", [f.path], env: env)
+    let (rc, out) = runCmd("/bin/bash", [f.path], env: scriptEnv())
     return rc == 0 ? nil : (out.isEmpty ? "script exited \(rc)" : out)
 }
 
@@ -139,7 +138,7 @@ final class PluginProc: @unchecked Sendable {
         let exe = pluginsDir.appendingPathComponent(plugin.manifest.id).appendingPathComponent(bin)
         guard FileManager.default.fileExists(atPath: exe.path) else { return }
         let p = Process(), inPipe = Pipe(), outPipe = Pipe()
-        var env = scriptEnv(); env["IMP_BIN"] = exePath(getpid()); env["IMP_PLUGIN_ID"] = plugin.manifest.id; env["IMP_PLUGIN_VERSION"] = plugin.version; if let r = Bundle.main.resourceURL?.path { env["IMP_RESOURCES"] = r }
+        var env = scriptEnv(); env["IMP_PLUGIN_ID"] = plugin.manifest.id; env["IMP_PLUGIN_VERSION"] = plugin.version
         p.executableURL = exe; p.arguments = plugin.manifest.args ?? []; p.environment = env; p.standardInput = inPipe; p.standardOutput = outPipe
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
         let logURL = logsDir.appendingPathComponent("\(plugin.manifest.id).log")
@@ -155,7 +154,7 @@ final class PluginProc: @unchecked Sendable {
                 buf.append(chunk)
                 while let nl = buf.firstIndex(of: 0x0a) {
                     let line = Data(buf[..<nl]); buf.removeSubrange(...nl)
-                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { self?.onMenu(id, spec) } }
+                    if let spec = try? JSONDecoder().decode(MenuSpec.self, from: line) { DispatchQueue.main.async { [weak self] in self?.onMenu(id, spec) } }
                 }
             }
             p.waitUntilExit()

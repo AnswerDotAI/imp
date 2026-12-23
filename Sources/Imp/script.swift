@@ -9,6 +9,8 @@ func scriptEnv() -> [String: String] {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let cur = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
     env["PATH"] = (cur + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"].filter { !cur.contains($0) }).joined(separator: ":")
+    env["IMP_BIN"] = exePath(getpid())
+    if let r = Bundle.main.resourceURL?.path { env["IMP_RESOURCES"] = r }
     return env
 }
 

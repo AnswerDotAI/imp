@@ -8,6 +8,8 @@ from fastcocoa.swifttool import build_app, mk_pkg, notarize
 __all__ = ['imp_dir', 'imp_plist', 'imp_version', 'bump_imp', 'build_imp', 'build_imp_pkg', 'release_imp']
 
 imp_dir = Path(__file__).parent  # the recipe lives in the repo it builds
+_pkg_path = imp_dir/'dist/Install-Imp.pkg'
+_notary_profile = os.environ.get('NOTARY_PROFILE', 'notary-aai')
 
 # One entry per permission Imp can ask for, keyed by Info.plist name (NS{k}UsageDescription). macOS kills
 # the process outright when a category is requested and its string is missing, and shows the string in the dialog.
@@ -48,11 +50,11 @@ def build_imp(
 
 
 def build_imp_pkg(
-    profile:str=os.environ.get('NOTARY_PROFILE', 'notary-aai'), # Keychain profile for `xcrun notarytool` (None to skip notarization)
+    profile:str=_notary_profile, # Keychain profile for `xcrun notarytool` (None to skip notarization)
     identity:str=None # Developer ID Installer identity; auto-detected if None (False to skip signing)
 )->Path: # Built `dist/Install-Imp.pkg` path
     "Build, sign, and optionally notarize the per-user `.pkg` installer for Imp"
-    pkg = mk_pkg(imp_dir/'dist/Install-Imp.pkg', 'com.answerdotai.imp.installer', version=imp_version(),
+    pkg = mk_pkg(_pkg_path, 'com.answerdotai.imp.installer', version=imp_version(),
         scripts=imp_dir/'install.sh', title='Imp', identity=identity, host_architectures='arm64',
         welcome='Installs Imp into ~/Applications and registers .impsh scripts. No administrator password is required.',
         conclusion='Installed Imp. You can now double-click .impsh files to run them.')
@@ -61,7 +63,7 @@ def build_imp_pkg(
 
 async def release_imp(
     body:str='', # Release notes markdown (empty uses GitHub auto-generated notes)
-    profile:str=os.environ.get('NOTARY_PROFILE', 'notary-aai'), # Keychain profile for `xcrun notarytool` (None to skip notarization)
+    profile:str=_notary_profile, # Keychain profile for `xcrun notarytool` (None to skip notarization)
     pkg:bool=True, # Rebuild, sign, and notarize `Install-Imp.pkg` (False reuses an existing one if present)
     draft:bool=False, # Create as a draft release
     bump:bool=True, # Increment `impVersion` in `Sources/Imp/main.swift` after publishing (skipped when `draft=True`)
@@ -71,11 +73,11 @@ async def release_imp(
     "Build `Imp.app.zip` (and `Install-Imp.pkg`), publish the GitHub release `v<impVersion>`, and bump `impVersion`"
     from ghapi.all import GhApi
     _, zip_path = build_imp()
-    pkg_path = build_imp_pkg(profile=profile) if pkg else imp_dir/'dist/Install-Imp.pkg'
-    files = [zip_path, *([pkg_path] if pkg_path.exists() else [])]
-    ver = imp_version()
+    pkg_path = build_imp_pkg(profile=profile) if pkg else _pkg_path
+    files = [zip_path]
+    if pkg_path.exists(): files.append(pkg_path)
+    tag = f'v{imp_version()}'
     api = GhApi(owner='AnswerDotAI', repo='imp', token=token)
-    res = await api.create_release(f'v{ver}', name=f'v{ver}', body=body, draft=draft, files=files,
-        generate_release_notes=not body)
+    res = await api.create_release(tag, name=tag, body=body, draft=draft, files=files, generate_release_notes=not body)
     if bump and not draft: bump_imp(part)
     return res

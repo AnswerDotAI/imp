@@ -73,9 +73,9 @@ async def release_imp(
     "Build `Imp.app.zip` (and `Install-Imp.pkg`), publish the GitHub release `v<impVersion>`, and bump `impVersion`"
     from ghapi.all import GhApi
     _, zip_path = build_imp()
-    pkg_path = build_imp_pkg(profile=profile) if pkg else _pkg_path
     files = [zip_path]
-    if pkg_path.exists(): files.append(pkg_path)
+    if pkg: files.append(build_imp_pkg(profile=profile))
+    elif _pkg_path.is_file(): files.append(_pkg_path)
     tag = f'v{imp_version()}'
     api = GhApi(owner='AnswerDotAI', repo='imp', token=token)
     res = await api.create_release(tag, name=tag, body=body, draft=draft, files=files, generate_release_notes=not body)
